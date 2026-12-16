@@ -24,6 +24,7 @@ platform: no outside service, no data leaves the site.
 | Part | What it does |
 |---|---|
 | **ShipGate project page** | Each release's verdict and reasons, the blocking findings, what each build fixed or introduced, triage and fix-issue buttons, an OpenVEX export, the audit log, CI setup and the policy. |
+| **ShipGate dashboard gadget** | Add it to any Jira dashboard: the verdict and reasons of each project's latest releases, and accepted risks expiring in the next 30 days. It shows only projects the viewer can see. |
 | **ShipGate on every issue** | A panel beside each issue: whether its release is ready or blocked and why, whether the issue itself is a blocker, and for fix issues, whether the finding is gone from the latest build. |
 | **Release Gatekeeper** (Rovo agent) | Ask "Can we ship 2.4?", "What did the last build fix?" or "Who accepted this risk?". It explains the verdict, lists and compares findings, records triage decisions with your justification, creates fix issues and reads the audit log. |
 | **MCP tools** (`rovo:mcp`) | The same actions as tools for agents built in Rovo Studio, and for MCP clients a site admin allows. |
@@ -64,6 +65,11 @@ ShipGate comments on that issue.
 image per CPU architecture, or a frontend and a backend. Upload each with its
 own `component`; the release is ready only when every component passes.
 Project administrators can remove a component that is no longer built.
+
+**Expiry reminders.** Once a day ShipGate checks accepted risks. Seven days
+before one expires it comments on the finding's fix issue (when there is one)
+and writes to the audit log; when it expires, it says so the same way. Each
+reminder is sent once, and deciding again starts over.
 
 **Automation (optional).** With **Create fix issues automatically** on, each
 upload opens a fix issue for every new blocking finding (up to 5 per upload).
@@ -134,17 +140,20 @@ in Rovo pick the **Release Gatekeeper** agent.
 ## Development
 
 ```bash
-npm test          # unit tests for the SARIF import, the gate, components and OpenVEX
+npm test          # unit tests: SARIF import, the gate, components, OpenVEX, reminders
 forge lint        # checks manifest.yml and the code
 forge logs -e development
 ```
 
 | File | Role |
 |---|---|
-| `manifest.yml` | Modules: project page, issue panel, web trigger, Rovo agent, actions, MCP |
+| `manifest.yml` | Modules: project page, issue panel, dashboard gadget, web trigger, daily check, Rovo agent, actions, MCP |
 | `src/lib/sarif.js` | SARIF 2.1.0 → ShipGate findings (category, severity, fingerprint) |
 | `src/lib/policy.js` | The gate: policy, triage and expiry, components, open issues → verdict; build comparison |
 | `src/lib/vex.js` | OpenVEX export |
+| `src/lib/reminders.js` | Which accepted risks need a reminder |
+| `src/reminders.js` | The daily check (scheduled trigger) |
+| `src/dashboard.js` | Backend for the dashboard gadget |
 | `src/store.js` | Forge key-value storage: releases, triage, policy, tokens, audit log |
 | `src/ingest.js` | The upload address (web trigger) and the automation after an upload |
 | `src/jira.js` | Jira REST calls |
@@ -154,6 +163,7 @@ forge logs -e development
 | `src/actions.js` | Rovo actions (also the MCP tools) |
 | `src/frontend/index.jsx` | The project page (UI Kit) |
 | `src/frontend/issue-panel.jsx` | The panel on issues (UI Kit) |
+| `src/frontend/dashboard.jsx` | The dashboard gadget (UI Kit) |
 | `test/` | Tests using real reports from qnx-sensor-gateway's CI |
 
 ## License

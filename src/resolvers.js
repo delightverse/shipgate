@@ -3,7 +3,7 @@
 
 import Resolver from '@forge/resolver';
 import { webTrigger } from '@forge/api';
-import { audit, getAudit, getPolicy, getProjectToken, listReleases, removeComponent, rotateProjectToken, setPolicy } from './store.js';
+import { audit, getAudit, getPolicy, getProjectToken, listReleases, rememberProject, removeComponent, rotateProjectToken, setPolicy } from './store.js';
 import { clearTriage, releaseStatus, releaseVex, trackFinding, triageFinding } from './release.js';
 import { isProjectAdmin, projectVersions } from './jira.js';
 import { CLEARING_STATUSES } from './lib/policy.js';
@@ -29,6 +29,7 @@ resolver.define('getOverview', async ({ context }) => {
     projectVersions(project).catch(() => []),
     isProjectAdmin(project),
   ]);
+  if (releases.length) await rememberProject(project); // projects set up before ShipGate 0.5
   return { project, releases, versions, admin };
 });
 

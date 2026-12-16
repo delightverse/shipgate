@@ -8,6 +8,26 @@ modules:
       render: native
       title: ShipGate
 
+  # On Jira dashboards: every release's verdict and expiring accepted risks,
+  # for the projects the viewer can see.
+  jira:dashboardGadget:
+    - key: shipgate-dashboard
+      title: ShipGate release readiness
+      description: Which releases are safe to ship, why the others are blocked, and accepted security risks about to expire.
+      thumbnail: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      resource: gadget
+      resolver:
+        function: dashboard
+      render: native
+      refreshable: true
+
+  # Once a day: remind teams 7 days before an accepted risk expires, and say
+  # when it has expired (comment on the fix issue, entry in the audit log).
+  scheduledTrigger:
+    - key: shipgate-daily-check
+      function: dailyCheck
+      interval: day
+
   # On every issue: the verdict of the releases it is planned for, and the
   # finding it was created to fix.
   jira:issueContext:
@@ -263,6 +283,10 @@ modules:
       handler: index.compareBuilds
     - key: issuePanel
       handler: index.issuePanel
+    - key: dailyCheck
+      handler: index.dailyCheck
+    - key: dashboard
+      handler: index.dashboard
     - key: getAuditLog
       handler: index.getAuditLog
 
@@ -271,6 +295,8 @@ resources:
     path: src/frontend/index.jsx
   - key: issue
     path: src/frontend/issue-panel.jsx
+  - key: gadget
+    path: src/frontend/dashboard.jsx
 
 permissions:
   scopes:

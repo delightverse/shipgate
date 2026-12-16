@@ -28,8 +28,9 @@ reply=$(curl -fsS -X POST \
 echo "$reply" | python3 -c '
 import json, sys
 r = json.load(sys.stdin)
-print(f"ShipGate: {r[\"project\"]} {r[\"version\"]} build {r[\"build\"]}: {r[\"verdict\"].upper()} ({r[\"findings\"]} findings)")
+head = "ShipGate: %s %s build %s: %s (%s findings)" % (r["project"], r["version"], r["build"], r["verdict"].upper(), r["findings"])
+print(head)
 for reason in r.get("reasons", []):
-    print(f"  - {reason}")
+    print("  - " + reason)
 sys.exit(0 if r["verdict"] == "ready" else 3)
 '

@@ -8,6 +8,18 @@ modules:
       render: native
       title: ShipGate
 
+  # On every issue: the verdict of the releases it is planned for, and the
+  # finding it was created to fix.
+  jira:issueContext:
+    - key: shipgate-issue-context
+      resource: issue
+      resolver:
+        function: issuePanel
+      render: native
+      title: ShipGate
+      label: Release gate
+      description: Whether this issue's release is safe to ship.
+
   # The address CI uploads each build's SARIF report to.
   webtrigger:
     - key: shipgate-ingest
@@ -33,6 +45,10 @@ modules:
         their id (for example a CVE) and say where they are.
 
 
+        When the user asks what changed, what a new build fixed or introduced,
+        call compare-builds.
+
+
         When the user wants to look at findings, call list-findings, with a
         filter when they mention a CVE, a severity, a category or a file.
 
@@ -56,9 +72,22 @@ modules:
         - Can we ship the latest release?
         - What is blocking the release, and what should we do first?
         - Show the critical vulnerabilities in this release
+        - What did the last build fix?
       actions:
         - get-release-readiness
         - list-findings
+        - compare-builds
+        - triage-finding
+        - create-fix-issue
+
+  # The same actions as tools for Rovo Studio agents and outside MCP clients.
+  rovo:mcp:
+    - key: shipgate-mcp
+      name: ShipGate
+      tools:
+        - get-release-readiness
+        - list-findings
+        - compare-builds
         - triage-finding
         - create-fix-issue
 
@@ -69,8 +98,8 @@ modules:
       actionVerb: GET
       description: >
         Returns ShipGate's verdict (READY or BLOCKED) for a release, the blocking
-        reasons and findings, open Highest-priority issues, triage decisions and
-        what changed since the previous build.
+        reasons and findings, open top-priority issues (Highest, Blocker or
+        Critical), triage decisions and what changed since the previous build.
       inputs:
         projectKey:
           title: Jira project key
@@ -103,6 +132,24 @@ modules:
           type: string
           required: false
           description: Text to match, such as a CVE id, critical, secret, hardening or a file path.
+    - key: compare-builds
+      name: Compare builds
+      function: compareBuilds
+      actionVerb: GET
+      description: >
+        Compares a release's latest build with the build before it: which
+        findings were fixed, which are new, and the current verdict.
+      inputs:
+        projectKey:
+          title: Jira project key
+          type: string
+          required: false
+          description: The Jira project key, for example CE.
+        version:
+          title: Release
+          type: string
+          required: false
+          description: The release name. Leave empty for the latest uploaded release.
     - key: triage-finding
       name: Triage a finding
       function: triage
@@ -171,10 +218,16 @@ modules:
       handler: index.triage
     - key: createFixIssue
       handler: index.createFixIssue
+    - key: compareBuilds
+      handler: index.compareBuilds
+    - key: issuePanel
+      handler: index.issuePanel
 
 resources:
   - key: main
     path: src/frontend/index.jsx
+  - key: issue
+    path: src/frontend/issue-panel.jsx
 
 permissions:
   scopes:

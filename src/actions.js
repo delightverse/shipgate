@@ -48,7 +48,7 @@ export async function getReleaseReadiness(payload) {
       if (status.blocking.length > 15) parts.push(`(${status.blocking.length - 15} more on the ShipGate page.)`);
     }
     if (status.openIssues.length) {
-      parts.push('Open Highest-priority issues in this release:', ...status.openIssues.map((issue) => `- ${issue.key} ${issue.summary} (${issue.status})`));
+      parts.push('Open top-priority issues in this release:', ...status.openIssues.map((issue) => `- ${issue.key} ${issue.summary} (${issue.priority}, ${issue.status})`));
     }
     if (status.cleared.length) {
       parts.push(`Cleared by triage (${status.cleared.length}):`, ...status.cleared.slice(0, 10).map((finding) => `${line(finding)} - ${finding.triage.justification}`));
@@ -115,5 +115,23 @@ export async function createFixIssue(payload) {
   } catch (error) {
     console.error('createFixIssue', error);
     return `ShipGate could not create the issue: ${error.message}`;
+  }
+}
+
+export async function compareBuilds(payload) {
+  try {
+    const { error, project, version, status } = await resolveRelease(payload);
+    if (error) return error;
+    if (!status.diff) return `${project} ${version} has only one uploaded build (${status.build}), so there is nothing to compare yet.`;
+    const list = (ids) => (ids.length ? ids.join(', ') : 'none');
+    return [
+      `${project} ${version}: build ${status.build} compared with the previous build ${status.previousBuild}.`,
+      `Fixed (${status.diff.fixed} finding(s)): ${list(status.diff.fixedIds)}.`,
+      `New (${status.diff.introduced} finding(s)): ${list(status.diff.introducedIds)}.`,
+      `Current verdict: ${status.verdict.toUpperCase()}${status.reasons.length ? ` (${status.reasons.join('; ')})` : ''}.`,
+    ].join('\n');
+  } catch (error) {
+    console.error('compareBuilds', error);
+    return `ShipGate could not compare the builds: ${error.message}`;
   }
 }

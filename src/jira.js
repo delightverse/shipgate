@@ -23,23 +23,50 @@ export async function projectVersions(projectKey) {
   }));
 }
 
+/** Priority names that mean "this must be done before release", in the order sites use them. */
+export const BLOCKING_PRIORITIES = ['Highest', 'Blocker', 'Critical'];
+
+/** The blocking priorities this site actually has (JQL rejects unknown names). */
+async function sitePriorities() {
+  const response = await api.asUser().requestJira(route`/rest/api/3/priority/search?maxResults=100`);
+  if (!response.ok) return ['Highest'];
+  const body = await response.json();
+  const names = new Set((body.values ?? []).map((priority) => priority.name));
+  const present = BLOCKING_PRIORITIES.filter((name) => names.has(name));
+  return present.length ? present : ['Highest'];
+}
+
 /**
- * Unresolved Highest-priority issues whose fix version is this release.
- * Returns [] when the release does not exist in Jira (CI may upload builds
- * for releases nobody has created yet).
+ * Unresolved top-priority issues (Highest, Blocker or Critical) whose fix
+ * version is this release. Returns [] when the release does not exist in Jira
+ * (CI may upload builds for releases nobody has created yet).
  */
 export async function openBlockers(projectKey, version) {
-  const jql = `project = "${projectKey}" AND fixVersion = "${version.replace(/"/g, '\\"')}" AND priority = Highest AND statusCategory != Done ORDER BY created DESC`;
+  const priorities = (await sitePriorities()).map((name) => `"${name}"`).join(', ');
+  const jql = `project = "${projectKey}" AND fixVersion = "${version.replace(/"/g, '\\"')}" AND priority in (${priorities}) AND statusCategory != Done ORDER BY created DESC`;
   const response = await api
     .asUser()
     .requestJira(route`/rest/api/3/search/jql?jql=${jql}&fields=summary,priority,status&maxResults=50`);
-  if (response.status === 400) return []; // unknown version or priority on this site
+  if (response.status === 400) return []; // the release does not exist in Jira
   const body = await jiraJson(response, 'Searching issues');
   return (body.issues ?? []).map((issue) => ({
     key: issue.key,
     summary: issue.fields?.summary ?? '',
     status: issue.fields?.status?.name ?? '',
+    priority: issue.fields?.priority?.name ?? '',
   }));
+}
+
+/** An issue's fix versions and labels, for the issue panel. */
+export async function issueBasics(issueKey) {
+  const response = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}?fields=fixVersions,labels,project`);
+  const issue = await jiraJson(response, 'Reading the issue');
+  return {
+    key: issue.key,
+    projectKey: issue.fields?.project?.key ?? issueKey.split('-')[0],
+    fixVersions: (issue.fields?.fixVersions ?? []).map((version) => version.name),
+    labels: issue.fields?.labels ?? [],
+  };
 }
 
 /** Pick the issue type a fix should use: Bug, then Task, then anything standard. */

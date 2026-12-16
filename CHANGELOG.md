@@ -4,6 +4,7 @@
 
 - Project administrators can remove a component from a release (audited).
 - The agent asks how long to accept a risk instead of assuming the maximum.
+- `app.rovo` metadata (tag, description, keywords) for the MCP tools.
 - Jira administrators can see the upload token and change the policy.
 
 ## 0.4.0 - 2026-12-17

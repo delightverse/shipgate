@@ -130,6 +130,16 @@ export async function isProjectAdmin(projectKey) {
   return Boolean(body.permissions?.ADMINISTER_PROJECTS?.havePermission || body.permissions?.ADMINISTER?.havePermission);
 }
 
+/** Whether the signed-in user can see the project (the dashboard shows only those). */
+export async function canBrowse(projectKey) {
+  const response = await api
+    .asUser()
+    .requestJira(route`/rest/api/3/mypermissions?projectKey=${projectKey}&permissions=BROWSE_PROJECTS`);
+  if (!response.ok) return false;
+  const body = await response.json();
+  return Boolean(body.permissions?.BROWSE_PROJECTS?.havePermission);
+}
+
 /** Add a comment to an issue as the app (used when a later build fixes a finding). */
 export async function commentAsApp(issueKey, text) {
   const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {

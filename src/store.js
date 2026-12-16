@@ -34,7 +34,20 @@ export const keys = {
   policy: (project) => `policy:${part(project)}`,
   audit: (project) => `audit:${part(project)}`,
   token: (project) => `token:${part(project)}`,
+  projects: () => 'projects',
 };
+
+// ------------------------------------------------------------------ projects
+
+/** Projects that use ShipGate, for the daily check and the dashboard gadget. */
+export async function listProjects() {
+  return (await kvs.get(keys.projects())) ?? [];
+}
+
+export async function rememberProject(project) {
+  const projects = await listProjects();
+  if (!projects.includes(project)) await kvs.set(keys.projects(), [...projects, project].sort());
+}
 
 // ------------------------------------------------------------------ tokens
 
@@ -98,6 +111,7 @@ export async function saveBuild(project, version, component, build) {
     history,
   };
   await kvs.set(keys.release(project, version, component), record);
+  await rememberProject(project);
 
   const index = await listReleases(project);
   const existing = index.find((entry) => entry.version === version);

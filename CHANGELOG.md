@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0 - 2026-12-17
+
+- Dashboard gadget: release verdicts across projects (only those the viewer can see) and accepted risks expiring soon.
+- Daily check: a reminder 7 days before an accepted risk expires and a notice when it has, on the fix issue and in the audit log.
+
 ## 0.4.1 - 2026-12-16
 
 - Project administrators can remove a component from a release (audited).

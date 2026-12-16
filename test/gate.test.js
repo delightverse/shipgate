@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { parseSarif, severityFromScore } from '../src/lib/sarif.js';
 import { evaluate, evaluateComponents, compareBuilds, DEFAULT_POLICY } from '../src/lib/policy.js';
 import { openVex } from '../src/lib/vex.js';
+import { dueReminders, expiringSoon } from '../src/lib/reminders.js';
 
 const load = (name) => parseSarif(readFileSync(new URL(`./fixtures/${name}.sarif`, import.meta.url), 'utf8'));
 const v1 = load('gateway-v1');
@@ -118,4 +119,21 @@ test('OpenVEX export reflects the team decisions', () => {
   assert.ok(vex.statements.every((statement) => /^(CVE|GHSA)-/.test(statement.vulnerability.name)), 'only vulnerabilities');
   assert.equal(byId['CVE-2007-2768'].status, 'under_investigation');
   assert.equal(byId['CVE-2007-2768'].products[0]['@id'], 'pkg:generic/sg@1.0.0');
+});
+
+test('reminders: once a week before an accepted risk expires, and once when it has', () => {
+  const now = new Date('2027-01-10T00:00:00Z');
+  const triage = {
+    'CVE-1:a': { status: 'accepted_risk', expiresAt: '2027-01-15T00:00:00Z' },
+    'CVE-2:b': { status: 'accepted_risk', expiresAt: '2027-03-01T00:00:00Z' },
+    'CVE-3:c': { status: 'accepted_risk', expiresAt: '2027-01-01T00:00:00Z' },
+    'CVE-4:d': { status: 'accepted_risk', expiresAt: '2027-01-12T00:00:00Z', remindedAt: '2027-01-05T00:00:00Z' },
+    'CVE-5:e': { status: 'not_affected' },
+  };
+  const due = dueReminders(triage, now);
+  assert.deepEqual(due.map((item) => `${item.rule} ${item.kind} ${item.daysLeft}`).sort(), ['CVE-1 expiring 5', 'CVE-3 expired 0']);
+  triage['CVE-3:c'].expiredNotedAt = now.toISOString();
+  triage['CVE-1:a'].remindedAt = now.toISOString();
+  assert.equal(dueReminders(triage, now).length, 0, 'no repeated reminders');
+  assert.deepEqual(expiringSoon(triage, now).map((risk) => risk.rule), ['CVE-3', 'CVE-4', 'CVE-1']);
 });

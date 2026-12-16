@@ -124,7 +124,7 @@ export async function triageFinding(projectKey, version, idOrRule, status, justi
   const at = new Date().toISOString();
   const expiresAt = status === 'accepted_risk' ? riskExpiry(expiresInDays, policy) : null;
   for (const fingerprint of new Set(matches.map((finding) => finding.fingerprint))) {
-    await setTriage(projectKey, fingerprint, { status, justification, by, at, expiresAt });
+    await setTriage(projectKey, fingerprint, { status, justification, by, at, expiresAt, version, remindedAt: null, expiredNotedAt: null });
   }
   await audit(
     projectKey,

@@ -279,6 +279,14 @@ permissions:
     - write:jira-work
 
 app:
+  rovo:
+    tag: shipgate
+    description: "Release security gate for Jira: SARIF scans, triage, verdicts, OpenVEX"
+    keywords:
+      - release-gate
+      - sarif
+      - vex
+      - triage
   runtime:
     name: nodejs26.x
     memoryMB: 256

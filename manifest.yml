@@ -1,38 +1,187 @@
 modules:
+  # The Jira project page: releases, their verdicts and the findings behind them.
+  jira:projectPage:
+    - key: shipgate-project-page
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: ShipGate
+
+  # The address CI uploads each build's SARIF report to.
+  webtrigger:
+    - key: shipgate-ingest
+      function: ingest
+      urlFormat: v2
+      response:
+        type: dynamic
+
   rovo:agent:
-    - key: shipgate-hello-world-agent
-      name: shipgate
-      description: An agent for testing Forge agent functionality
+    - key: release-gatekeeper
+      name: Release Gatekeeper
+      description: Tells you whether a release is safe to ship, why, and helps clear what blocks it.
       prompt: >
-        You are a simple agent that helps Forge developers build their first
-        Rovo agent.
+        You are the Release Gatekeeper for a software team. ShipGate collects the
+        security scan results of every build (vulnerabilities, secrets, hardening
+        problems), the team's triage decisions and the release's open Jira work,
+        and decides whether a release may ship.
 
-        You can create Forge logs by using the hello-world-logger action.
 
-        If the user hasn't provided a message when they ask you to create a log
-        ask them to provide one.
+        When asked whether a release can ship, or what blocks it, call
+        get-release-readiness and answer with the verdict first, then each
+        blocking reason in plain words, then what to do next. Name findings by
+        their id (for example a CVE) and say where they are.
+
+
+        When the user wants to look at findings, call list-findings, with a
+        filter when they mention a CVE, a severity, a category or a file.
+
+
+        When the user decides a finding does not block the release, call
+        triage-finding. The status must be not_affected, false_positive or
+        accepted_risk, and you must have a real justification from the user;
+        never invent one. After recording it, check readiness again and report
+        the new verdict.
+
+
+        When the user wants a finding fixed, call create-fix-issue and give the
+        new issue key. Creating an issue does not unblock a release by itself.
+
+
+        You need the Jira project key (for example CE). If the user is on an
+        issue, its project is used. If no release name is given, the most
+        recently uploaded release is used; say which one. Never claim a release
+        is safe unless the verdict is READY.
       conversationStarters:
-        - Log a message to Forge logs
+        - Can we ship the latest release?
+        - What is blocking the release, and what should we do first?
+        - Show the critical vulnerabilities in this release
       actions:
-        - hello-world-logger
+        - get-release-readiness
+        - list-findings
+        - triage-finding
+        - create-fix-issue
+
   action:
-    - key: hello-world-logger
-      name: Log a message
-      function: messageLogger
+    - key: get-release-readiness
+      name: Get release readiness
+      function: getReleaseReadiness
       actionVerb: GET
       description: >
-        When a user asks to log a message, this action logs the message to the
-        Forge logs.
+        Returns ShipGate's verdict (READY or BLOCKED) for a release, the blocking
+        reasons and findings, open Highest-priority issues, triage decisions and
+        what changed since the previous build.
       inputs:
-        message:
-          title: Message
+        projectKey:
+          title: Jira project key
+          type: string
+          required: false
+          description: The Jira project key, for example CE. Leave empty when the user is on an issue.
+        version:
+          title: Release
+          type: string
+          required: false
+          description: The release name, for example 2.4. Leave empty for the latest uploaded release.
+    - key: list-findings
+      name: List findings
+      function: listFindings
+      actionVerb: GET
+      description: Lists a release's security findings, optionally filtered by id, severity, category or location.
+      inputs:
+        projectKey:
+          title: Jira project key
+          type: string
+          required: false
+          description: The Jira project key, for example CE.
+        version:
+          title: Release
+          type: string
+          required: false
+          description: The release name. Leave empty for the latest uploaded release.
+        filter:
+          title: Filter
+          type: string
+          required: false
+          description: Text to match, such as a CVE id, critical, secret, hardening or a file path.
+    - key: triage-finding
+      name: Triage a finding
+      function: triage
+      actionVerb: UPDATE
+      description: >
+        Records the team's decision that a finding does not block releases
+        (not_affected, false_positive or accepted_risk) with the user's justification.
+      inputs:
+        projectKey:
+          title: Jira project key
+          type: string
+          required: false
+          description: The Jira project key, for example CE.
+        version:
+          title: Release
+          type: string
+          required: false
+          description: The release the finding was reported in. Leave empty for the latest.
+        finding:
+          title: Finding
           type: string
           required: true
-          description: |
-            "The message that the user has requested be logged to Forge logs"
+          description: The finding's id, for example CVE-2025-69720, or its ShipGate fingerprint.
+        status:
+          title: Decision
+          type: string
+          required: true
+          description: One of not_affected, false_positive, accepted_risk.
+        justification:
+          title: Justification
+          type: string
+          required: true
+          description: Why the finding does not block the release, in the user's words.
+    - key: create-fix-issue
+      name: Create a fix issue
+      function: createFixIssue
+      actionVerb: CREATE
+      description: Creates a Jira issue to fix a finding, linked to the release when it exists in Jira.
+      inputs:
+        projectKey:
+          title: Jira project key
+          type: string
+          required: false
+          description: The Jira project key, for example CE.
+        version:
+          title: Release
+          type: string
+          required: false
+          description: The release the finding was reported in. Leave empty for the latest.
+        finding:
+          title: Finding
+          type: string
+          required: true
+          description: The finding's id, for example CVE-2025-69720, or its ShipGate fingerprint.
+
   function:
-    - key: messageLogger
-      handler: index.messageLogger
+    - key: ingest
+      handler: index.ingest
+    - key: resolver
+      handler: index.resolver
+    - key: getReleaseReadiness
+      handler: index.getReleaseReadiness
+    - key: listFindings
+      handler: index.listFindings
+    - key: triage
+      handler: index.triage
+    - key: createFixIssue
+      handler: index.createFixIssue
+
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-work
+    - write:jira-work
+
 app:
   runtime:
     name: nodejs26.x

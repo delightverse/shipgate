@@ -408,8 +408,9 @@ function App() {
 
   return (
     <Stack space="space.300">
-      <Heading size="large">ShipGate · {overview.project}</Heading>
-      <Text>Is this release safe to ship? Security results from every build, the team's decisions and the release's open work, in one verdict.</Text>
+      <Text>
+        <Strong>Is this release safe to ship?</Strong> Security results from every build of {overview.project}, the team's decisions and the release's open work, in one verdict.
+      </Text>
       <Tabs id="shipgate-tabs">
         <TabList>
           <Tab>Releases</Tab>

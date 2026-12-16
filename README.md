@@ -63,6 +63,7 @@ ShipGate comments on that issue.
 **Components.** A release can be built as several artifacts, for example one
 image per CPU architecture, or a frontend and a backend. Upload each with its
 own `component`; the release is ready only when every component passes.
+Project administrators can remove a component that is no longer built.
 
 **Automation (optional).** With **Create fix issues automatically** on, each
 upload opens a fix issue for every new blocking finding (up to 5 per upload).

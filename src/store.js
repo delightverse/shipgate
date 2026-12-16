@@ -107,6 +107,25 @@ export async function saveBuild(project, version, component, build) {
   return record;
 }
 
+/**
+ * Remove one component's results from a release (an architecture that is no
+ * longer built, or an upload made before the release was split). Returns false
+ * when the release has no such component.
+ */
+export async function removeComponent(project, version, component) {
+  const index = await listReleases(project);
+  const entry = index.find((item) => item.version === version);
+  const components = entry ? (entry.components?.length ? entry.components : [DEFAULT_COMPONENT]) : [];
+  if (!components.includes(component)) return false;
+  await kvs.delete(keys.release(project, version, component));
+  const left = components.filter((name) => name !== component);
+  const updated = left.length
+    ? index.map((item) => (item.version === version ? { ...item, components: left } : item))
+    : index.filter((item) => item.version !== version);
+  await kvs.set(keys.releases(project), updated);
+  return true;
+}
+
 // ------------------------------------------------------------------ triage
 
 export async function getTriage(project) {

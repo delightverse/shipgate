@@ -3,7 +3,7 @@
 // context describing where the user is (for example the issue they have open).
 
 import { releaseStatus, latestVersion, findFinding, triageFinding, trackFinding } from './release.js';
-import { getAudit } from './store.js';
+import { getAudit, getPolicy } from './store.js';
 import { CLEARING_STATUSES, TRIAGE_LABELS } from './lib/policy.js';
 
 /** Work out the project: given explicitly, or from the issue the user is on. */
@@ -102,8 +102,13 @@ export async function triage(payload) {
     }
     const justification = String(payload.justification ?? '').trim();
     if (justification.length < 10) return 'Ask the user for a justification: why this finding does not block the release.';
+    const days = Number.parseInt(String(payload.expiresInDays ?? '').trim(), 10);
+    if (status === 'accepted_risk' && !(days > 0)) {
+      const { maxRiskDays } = await getPolicy(project);
+      return `Not recorded yet. Ask the user how long to accept this risk, in days (at most ${maxRiskDays} in ${project}; for example 30), then call this action again with expiresInDays.`;
+    }
     const by = payload.context?.accountId ?? 'Rovo';
-    const { matches, expiresAt } = await triageFinding(project, version, payload.finding, status, justification, by, payload.expiresInDays);
+    const { matches, expiresAt } = await triageFinding(project, version, payload.finding, status, justification, by, days);
     const until = expiresAt ? ` The accepted risk expires on ${expiresAt.slice(0, 10)}; after that the finding blocks releases again.` : '';
     return `Recorded "${TRIAGE_LABELS[status]}" for ${matches[0].ruleId} in ${project}, with the justification: ${justification}. It applies to future builds too, and it is in the audit log.${until} Check the release again to see the new verdict.`;
   } catch (error) {

@@ -1,8 +1,19 @@
-// Shared logic used by the Jira page, the Rovo agent and the web trigger:
-// load a release with everything needed to judge it, and act on findings.
+// Shared logic used by the Jira page, the issue panel, the Rovo agent and the
+// web trigger: load a release with everything needed to judge it, and act on
+// its findings.
 
-import { evaluate, compareBuilds } from './lib/policy.js';
-import { getRelease, getTriage, getPolicy, listReleases, setTriage } from './store.js';
+import { evaluateComponents, compareBuilds, DEFAULT_POLICY } from './lib/policy.js';
+import { openVex } from './lib/vex.js';
+import {
+  DEFAULT_COMPONENT,
+  audit,
+  getComponentBuild,
+  getPolicy,
+  getTriage,
+  listReleases,
+  releaseComponents,
+  setTriage,
+} from './store.js';
 import { openBlockers, createFixIssue } from './jira.js';
 
 /** Fingerprints start with the rule id ("CVE-2025-1:abc…"); list each rule once. */
@@ -10,36 +21,73 @@ function ruleIds(fingerprints) {
   return [...new Set(fingerprints.map((fingerprint) => fingerprint.split(':')[0]))];
 }
 
-/** A release with its gate verdict, or null if CI never uploaded it. */
+/** Every uploaded component of a release, latest build of each. */
+async function loadComponents(projectKey, version) {
+  const names = await releaseComponents(projectKey, version);
+  const builds = await Promise.all(names.map((name) => getComponentBuild(projectKey, version, name)));
+  return builds.filter(Boolean).map((build) => ({ ...build, name: build.component ?? DEFAULT_COMPONENT }));
+}
+
+/**
+ * A release with its gate verdict, or null if CI never uploaded it.
+ * withJira: also check open top-priority issues (needs a signed-in user).
+ */
 export async function releaseStatus(projectKey, version, { withJira = true } = {}) {
-  const release = await getRelease(projectKey, version);
-  if (!release) return null;
+  const components = await loadComponents(projectKey, version);
+  if (!components.length) return null;
   const [triage, policy, openIssues] = await Promise.all([
     getTriage(projectKey),
     getPolicy(projectKey),
     withJira ? openBlockers(projectKey, version).catch(() => []) : Promise.resolve([]),
   ]);
-  const gate = evaluate(release.findings, triage, openIssues, policy);
-  const diff = release.previousFingerprints ? compareBuilds(release.previousFingerprints, release.findings) : null;
+  const gate = evaluateComponents(components, triage, openIssues, policy);
+
+  const details = components.map((component) => {
+    const diff = component.previousFingerprints ? compareBuilds(component.previousFingerprints, component.findings) : null;
+    const componentGate = gate.components.find((entry) => entry.name === component.name);
+    return {
+      name: component.name,
+      build: component.build,
+      commit: component.commit,
+      receivedAt: component.receivedAt,
+      tool: component.tool,
+      total: component.findings.length,
+      verdict: componentGate.verdict,
+      reasons: componentGate.reasons,
+      previousBuild: component.previousBuild,
+      diff: diff && {
+        introduced: diff.introduced.length,
+        fixed: diff.fixed.length,
+        introducedIds: ruleIds(diff.introduced),
+        fixedIds: ruleIds(diff.fixed),
+      },
+      history: component.history ?? [],
+    };
+  });
+  const latest = [...details].sort((a, b) => String(b.receivedAt).localeCompare(String(a.receivedAt)))[0];
+  const findings = components.flatMap((component) =>
+    component.findings.map((finding) => ({ ...finding, component: component.name, triage: triage[finding.fingerprint] ?? null })));
+
   return {
     projectKey,
     version,
-    build: release.build,
-    commit: release.commit,
-    receivedAt: release.receivedAt,
-    tool: release.tool,
-    total: release.findings.length,
-    previousBuild: release.previousBuild,
-    diff: diff && {
-      introduced: diff.introduced.length,
-      fixed: diff.fixed.length,
-      introducedIds: ruleIds(diff.introduced),
-      fixedIds: ruleIds(diff.fixed),
-    },
-    history: release.history,
+    components: details,
+    // The most recent upload, for one-line summaries.
+    build: latest.build,
+    commit: latest.commit,
+    receivedAt: latest.receivedAt,
+    tool: latest.tool,
+    previousBuild: details.length === 1 ? details[0].previousBuild : null,
+    diff: details.length === 1 ? details[0].diff : null,
+    total: findings.length,
     policy,
-    ...gate,
-    findings: release.findings.map((finding) => ({ ...finding, triage: triage[finding.fingerprint] ?? null })),
+    verdict: gate.verdict,
+    reasons: gate.reasons,
+    blocking: gate.blocking,
+    cleared: gate.cleared,
+    openIssues: gate.openIssues,
+    counts: gate.counts,
+    findings,
   };
 }
 
@@ -49,29 +97,52 @@ export async function latestVersion(projectKey) {
   return releases[0]?.version ?? null;
 }
 
-/** Find a finding by fingerprint, or by rule id (e.g. a CVE) when unambiguous. */
+/** Find findings by fingerprint, or by rule id (e.g. a CVE), across a release's components. */
 export async function findFinding(projectKey, version, idOrRule) {
-  const release = await getRelease(projectKey, version);
-  if (!release) throw new Error(`No ShipGate upload for ${projectKey} release ${version}.`);
-  const wanted = String(idOrRule).trim();
-  const exact = release.findings.find((finding) => finding.fingerprint === wanted);
-  if (exact) return [exact];
-  return release.findings.filter((finding) => finding.ruleId.toLowerCase() === wanted.toLowerCase());
+  const components = await loadComponents(projectKey, version);
+  if (!components.length) throw new Error(`No ShipGate upload for ${projectKey} release ${version}.`);
+  const wanted = String(idOrRule ?? '').trim();
+  const all = components.flatMap((component) => component.findings.map((finding) => ({ ...finding, component: component.name })));
+  const exact = all.filter((finding) => finding.fingerprint === wanted);
+  if (exact.length) return exact;
+  return all.filter((finding) => finding.ruleId.toLowerCase() === wanted.toLowerCase());
+}
+
+/** When an accepted risk ends: the requested days, capped by the project's policy. */
+export function riskExpiry(days, policy = DEFAULT_POLICY, now = new Date()) {
+  const max = policy.maxRiskDays ?? DEFAULT_POLICY.maxRiskDays;
+  const wanted = Number.parseInt(days, 10);
+  const effective = Number.isFinite(wanted) && wanted > 0 ? Math.min(wanted, max) : max;
+  return new Date(now.getTime() + effective * 86400000).toISOString();
 }
 
 /** Record a triage decision for every finding matching idOrRule. */
-export async function triageFinding(projectKey, version, idOrRule, status, justification, by) {
+export async function triageFinding(projectKey, version, idOrRule, status, justification, by, expiresInDays) {
   const matches = await findFinding(projectKey, version, idOrRule);
   if (matches.length === 0) throw new Error(`No finding "${idOrRule}" in ${projectKey} ${version}.`);
+  const policy = await getPolicy(projectKey);
   const at = new Date().toISOString();
-  for (const finding of matches) {
-    await setTriage(projectKey, finding.fingerprint, { status, justification, by, at });
+  const expiresAt = status === 'accepted_risk' ? riskExpiry(expiresInDays, policy) : null;
+  for (const fingerprint of new Set(matches.map((finding) => finding.fingerprint))) {
+    await setTriage(projectKey, fingerprint, { status, justification, by, at, expiresAt });
   }
-  return matches;
+  await audit(
+    projectKey,
+    by,
+    'triage',
+    `${matches[0].ruleId} in ${version}: ${status}${expiresAt ? ` until ${expiresAt.slice(0, 10)}` : ''}. ${justification}`,
+  );
+  return { matches, expiresAt };
+}
+
+/** Remove a triage decision (the finding blocks again if it matches the policy). */
+export async function clearTriage(projectKey, fingerprint, by) {
+  await setTriage(projectKey, fingerprint, null);
+  await audit(projectKey, by, 'triage removed', fingerprint.split(':')[0]);
 }
 
 /** Create a fix issue for one finding and remember it in the triage record. */
-export async function trackFinding(projectKey, version, idOrRule, by, siteUrl) {
+export async function trackFinding(projectKey, version, idOrRule, by, siteUrl, { asApp = false } = {}) {
   const matches = await findFinding(projectKey, version, idOrRule);
   if (matches.length === 0) throw new Error(`No finding "${idOrRule}" in ${projectKey} ${version}.`);
   const triage = await getTriage(projectKey);
@@ -79,16 +150,17 @@ export async function trackFinding(projectKey, version, idOrRule, by, siteUrl) {
   const existing = triage[finding.fingerprint]?.issueKey;
   if (existing) return { key: existing, finding, existed: true };
 
-  const issue = await createFixIssue(projectKey, version, finding, siteUrl);
-  for (const match of matches) {
-    const current = triage[match.fingerprint] ?? {};
-    await setTriage(projectKey, match.fingerprint, {
-      status: current.status && current.status !== 'tracked' ? current.status : 'tracked',
+  const issue = await createFixIssue(projectKey, version, finding, siteUrl, { asApp });
+  for (const fingerprint of new Set(matches.map((match) => match.fingerprint))) {
+    const current = triage[fingerprint] ?? {};
+    await setTriage(projectKey, fingerprint, {
+      status: current.status ?? 'tracked',
       issueKey: issue.key,
       by: current.by ?? by,
       at: current.at ?? new Date().toISOString(),
     });
   }
+  await audit(projectKey, by, 'fix issue created', `${issue.key} for ${finding.ruleId} in ${version}`);
   return { ...issue, finding, existed: false };
 }
 
@@ -97,4 +169,11 @@ export async function findingTrackedBy(projectKey, issueKey) {
   const triage = await getTriage(projectKey);
   const match = Object.entries(triage).find(([, decision]) => decision.issueKey === issueKey);
   return match ? { fingerprint: match[0], ruleId: match[0].split(':')[0], ...match[1] } : null;
+}
+
+/** The release's decisions as an OpenVEX document. */
+export async function releaseVex(projectKey, version) {
+  const status = await releaseStatus(projectKey, version, { withJira: false });
+  if (!status) return null;
+  return openVex(projectKey, version, status.findings);
 }

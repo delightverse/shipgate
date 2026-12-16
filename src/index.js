@@ -2,5 +2,5 @@
 
 export { handler as ingest } from './ingest.js';
 export { handler as resolver } from './resolvers.js';
-export { getReleaseReadiness, listFindings, triage, createFixIssue, compareBuilds } from './actions.js';
+export { getReleaseReadiness, listFindings, triage, createFixIssue, compareBuilds, getAuditLog } from './actions.js';
 export { handler as issuePanel } from './issue-panel.js';

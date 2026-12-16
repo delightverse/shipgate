@@ -31,7 +31,9 @@ import ForgeReconciler, {
   Tabs,
   Text,
   TextArea,
+  Textfield,
   Toggle,
+  User,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
@@ -53,8 +55,12 @@ function when(iso) {
 
 // ---------------------------------------------------------------- Releases
 
-function TriageModal({ finding, version, onClose, onSaved }) {
+const EXPIRY_OPTIONS = [30, 60, 90, 180, 365].map((days) => ({ label: `${days} days`, value: days }));
+
+function TriageModal({ finding, version, maxRiskDays, onClose, onSaved }) {
   const [status, setStatus] = useState(finding.triage?.status && finding.triage.status !== 'tracked' ? finding.triage.status : 'not_affected');
+  const expiryOptions = EXPIRY_OPTIONS.filter((option) => option.value <= maxRiskDays);
+  const [expiry, setExpiry] = useState(expiryOptions[expiryOptions.length - 1] ?? { label: `${maxRiskDays} days`, value: maxRiskDays });
   const [justification, setJustification] = useState(finding.triage?.justification ?? '');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -63,7 +69,7 @@ function TriageModal({ finding, version, onClose, onSaved }) {
     setSaving(true);
     setError('');
     try {
-      await invoke('triage', { version, fingerprint: finding.fingerprint, status, justification });
+      await invoke('triage', { version, fingerprint: finding.fingerprint, status, justification, expiresInDays: expiry?.value });
       onSaved();
     } catch (failure) {
       setError(failure.message);
@@ -91,7 +97,13 @@ function TriageModal({ finding, version, onClose, onSaved }) {
               { name: 'status', value: 'accepted_risk', label: 'Accepted risk: ship anyway, with a reason' },
             ]}
           />
-          <Label labelFor="triage-justification">Justification (kept with the decision)</Label>
+          {status === 'accepted_risk' && (
+            <>
+              <Label labelFor="triage-expiry">Accept the risk for (then the finding blocks again)</Label>
+              <Select id="triage-expiry" options={expiryOptions} value={expiry} onChange={setExpiry} />
+            </>
+          )}
+          <Label labelFor="triage-justification">Justification (kept with the decision and in the audit log)</Label>
           <TextArea id="triage-justification" value={justification} onChange={(event) => setJustification(event.target.value)} />
           {error && <SectionMessage appearance="error"><Text>{error}</Text></SectionMessage>}
         </Stack>
@@ -113,7 +125,7 @@ function TriageModal({ finding, version, onClose, onSaved }) {
   );
 }
 
-function FindingsTable({ findings, version, onTriage, onChanged, emptyText }) {
+function FindingsTable({ findings, version, onTriage, onChanged, emptyText, showComponent }) {
   const [creating, setCreating] = useState('');
 
   async function createIssue(finding) {
@@ -156,12 +168,17 @@ function FindingsTable({ findings, version, onTriage, onChanged, emptyText }) {
           </Stack>
         ),
       },
-      { key: 'location', content: <Text>{finding.location}</Text> },
+      { key: 'location', content: <Text>{showComponent ? `[${finding.component}] ` : ''}{finding.location}</Text> },
       {
         key: 'status',
         content: (
           <Stack>
-            {finding.triage?.status && <Lozenge appearance={finding.triage.status === 'tracked' ? 'inprogress' : 'success'}>{STATUS_LABELS[finding.triage.status]}</Lozenge>}
+            {finding.triage?.status && (
+              <Lozenge appearance={finding.triage.expired ? 'removed' : finding.triage.status === 'tracked' ? 'inprogress' : 'success'}>
+                {STATUS_LABELS[finding.triage.status]}{finding.triage.expired ? ' · expired' : ''}
+              </Lozenge>
+            )}
+            {finding.triage?.expiresAt && !finding.triage.expired && <Text>until {finding.triage.expiresAt.slice(0, 10)}</Text>}
             {finding.triage?.issueKey && <Link href={`/browse/${finding.triage.issueKey}`}>{finding.triage.issueKey}</Link>}
             {finding.triage?.justification && <Text>{finding.triage.justification}</Text>}
           </Stack>
@@ -185,12 +202,51 @@ function FindingsTable({ findings, version, onTriage, onChanged, emptyText }) {
   return <DynamicTable head={head} rows={rows} rowsPerPage={15} emptyView={emptyText} />;
 }
 
+function VexModal({ version, onClose }) {
+  const [vex, setVex] = useState(null);
+  useEffect(() => { invoke('getVex', { version }).then(setVex); }, [version]);
+  return (
+    <Modal onClose={onClose} width="x-large">
+      <ModalHeader>
+        <ModalTitle>OpenVEX for {version}</ModalTitle>
+      </ModalHeader>
+      <ModalBody>
+        <Stack space="space.100">
+          <Text>The team's decisions on this release's vulnerabilities, in the OpenVEX format, for auditors, customers and scanners. CI can download it from the upload address with GET and format=openvex.</Text>
+          {vex ? <CodeBlock text={JSON.stringify(vex, null, 2)} language="json" /> : <Spinner label="Building OpenVEX" />}
+        </Stack>
+      </ModalBody>
+      <ModalFooter>
+        <Button appearance="primary" onClick={onClose}>Close</Button>
+      </ModalFooter>
+    </Modal>
+  );
+}
+
+function ComponentSummary({ component, several }) {
+  return (
+    <Stack space="space.050">
+      <Text>
+        {several && <><Strong>{component.name}</Strong>{' '}<Lozenge appearance={component.verdict === 'ready' ? 'success' : 'removed'}>{component.verdict}</Lozenge>{' '}</>}
+        Build {component.build}{component.commit ? ` · commit ${component.commit.slice(0, 12)}` : ''} · {component.tool || 'SARIF scanner'} · uploaded {when(component.receivedAt)}
+      </Text>
+      {component.diff && (
+        <Text>
+          Since build {component.previousBuild}: {component.diff.introduced} new, {component.diff.fixed} fixed
+          {component.diff.fixedIds.length ? ` (${component.diff.fixedIds.join(', ')})` : ''}.
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
 function ReleaseView({ version }) {
   const [release, setRelease] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [triaging, setTriaging] = useState(null);
   const [showAll, setShowAll] = useState(false);
+  const [showVex, setShowVex] = useState(false);
 
   async function load() {
     setLoading(true);
@@ -210,26 +266,20 @@ function ReleaseView({ version }) {
   if (!release) return <Text>No upload for {version}.</Text>;
 
   const ready = release.verdict === 'ready';
+  const several = release.components.length > 1;
   return (
     <Stack space="space.300">
       <SectionMessage appearance={ready ? 'success' : 'error'} title={ready ? `${version} is ready to ship` : `${version} is blocked`}>
         <Stack space="space.100">
           {release.reasons.map((reason) => <Text key={reason}>• {reason}</Text>)}
           {ready && <Text>No finding or open issue blocks this release under the project's policy.</Text>}
-          <Text>
-            Build {release.build}{release.commit ? ` · commit ${release.commit.slice(0, 12)}` : ''} · {release.tool || 'SARIF scanner'} · uploaded {when(release.receivedAt)}
-          </Text>
-          {release.diff && (
-            <Text>
-              Since build {release.previousBuild}: {release.diff.introduced} new, {release.diff.fixed} fixed
-              {release.diff.fixedIds.length ? ` (${release.diff.fixedIds.join(', ')})` : ''}.
-            </Text>
-          )}
+          {release.components.map((component) => <ComponentSummary key={component.name} component={component} several={several} />)}
         </Stack>
       </SectionMessage>
 
       <Inline space="space.200" alignBlock="center">
         <Button spacing="compact" appearance="subtle" isDisabled={loading} onClick={load}>{loading ? 'Refreshing…' : 'Refresh'}</Button>
+        <Button spacing="compact" appearance="subtle" onClick={() => setShowVex(true)}>OpenVEX</Button>
         <Lozenge appearance="removed" isBold>{release.counts.critical} critical</Lozenge>
         <Lozenge appearance="removed">{release.counts.high} high</Lozenge>
         <Lozenge appearance="moved">{release.counts.medium} medium</Lozenge>
@@ -248,12 +298,12 @@ function ReleaseView({ version }) {
       )}
 
       <Heading size="small">Blocking findings ({release.blocking.length})</Heading>
-      <FindingsTable findings={release.blocking} version={version} onTriage={setTriaging} onChanged={load} emptyText="Nothing blocks this release." />
+      <FindingsTable findings={release.blocking} version={version} showComponent={several} onTriage={setTriaging} onChanged={load} emptyText="Nothing blocks this release." />
 
       {release.cleared.length > 0 && (
         <>
           <Heading size="small">Cleared by triage ({release.cleared.length})</Heading>
-          <FindingsTable findings={release.cleared} version={version} onTriage={setTriaging} onChanged={load} emptyText="" />
+          <FindingsTable findings={release.cleared} version={version} showComponent={several} onTriage={setTriaging} onChanged={load} emptyText="" />
         </>
       )}
 
@@ -261,17 +311,19 @@ function ReleaseView({ version }) {
         <Toggle id="show-all" isChecked={showAll} onChange={() => setShowAll(!showAll)} />
         <Label labelFor="show-all">Show all {release.total} findings</Label>
       </Inline>
-      {showAll && <FindingsTable findings={release.findings} version={version} onTriage={setTriaging} onChanged={load} emptyText="No findings." />}
+      {showAll && <FindingsTable findings={release.findings} version={version} showComponent={several} onTriage={setTriaging} onChanged={load} emptyText="No findings." />}
 
       <ModalTransition>
         {triaging && (
           <TriageModal
             finding={triaging}
             version={version}
+            maxRiskDays={release.policy.maxRiskDays}
             onClose={() => setTriaging(null)}
             onSaved={() => { setTriaging(null); load(); }}
           />
         )}
+        {showVex && <VexModal version={version} onClose={() => setShowVex(false)} />}
       </ModalTransition>
     </Stack>
   );
@@ -299,6 +351,39 @@ function ReleasesTab({ overview }) {
   );
 }
 
+// ---------------------------------------------------------------- Audit log
+
+const ACCOUNT_ID = /^[0-9a-f]{24}$|^\d+:[0-9a-f-]{36}$/i;
+
+function AuditTab() {
+  const [events, setEvents] = useState(null);
+  useEffect(() => { invoke('getAudit').then(setEvents); }, []);
+  if (!events) return <Spinner label="Loading the audit log" />;
+  const head = {
+    cells: [
+      { key: 'when', content: 'When' },
+      { key: 'who', content: 'Who' },
+      { key: 'what', content: 'What' },
+      { key: 'detail', content: 'Detail' },
+    ],
+  };
+  const rows = events.map((event, index) => ({
+    key: `${event.at}-${index}`,
+    cells: [
+      { key: 'when', content: <Text>{when(event.at)}</Text> },
+      { key: 'who', content: ACCOUNT_ID.test(event.by) ? <User accountId={event.by} /> : <Text>{event.by}</Text> },
+      { key: 'what', content: <Lozenge>{event.action}</Lozenge> },
+      { key: 'detail', content: <Text>{event.detail}</Text> },
+    ],
+  }));
+  return (
+    <Stack space="space.200">
+      <Text>Every upload, triage decision, fix issue, policy change and token change in this project, newest first.</Text>
+      <DynamicTable head={head} rows={rows} rowsPerPage={20} emptyView="Nothing has happened yet." />
+    </Stack>
+  );
+}
+
 // ---------------------------------------------------------------- Connect CI
 
 function ConnectTab() {
@@ -313,10 +398,11 @@ function ConnectTab() {
   if (!setup) return <Spinner label="Loading" />;
 
   const curl = [
-    `curl -fsS -X POST "${setup.url}?project=${setup.project}&version=2.4&build=$BUILD_ID&commit=$COMMIT_SHA" \\`,
+    `curl -fsS -X POST "${setup.url}?project=${setup.project}&version=2.4&component=x86_64&build=$BUILD_ID&commit=$COMMIT_SHA" \\`,
     `  -H "X-ShipGate-Token: $SHIPGATE_TOKEN" -H "Content-Type: application/json" \\`,
     `  --data-binary @results.sarif`,
   ].join('\n');
+  const vex = `curl -fsS "${setup.url}?project=${setup.project}&version=2.4&format=openvex" -H "X-ShipGate-Token: $SHIPGATE_TOKEN" > shipgate.openvex.json`;
   const actions = [
     '- name: Send scan results to ShipGate',
     '  env:',
@@ -334,7 +420,7 @@ function ConnectTab() {
       <Text>Any scanner that writes SARIF works: Grype, Trivy, Semgrep, CodeQL, gitleaks, qnx-security-pipeline and others. Send each build's report to this address. The reply contains the verdict, so CI can stop a blocked release.</Text>
       <Label labelFor="url">Upload address</Label>
       <CodeBlock text={setup.url} language="text" />
-      <Label labelFor="token">Token (store it as a CI secret)</Label>
+      <Label labelFor="token">Token for {setup.project} (store it as a CI secret; it only works for this project)</Label>
       {setup.admin ? (
         <>
           <CodeBlock text={setup.token} language="text" />
@@ -345,8 +431,11 @@ function ConnectTab() {
       )}
       <Heading size="small">Upload from any CI</Heading>
       <CodeBlock text={curl} language="bash" />
+      <Text>component is optional: use it when a release is built as several artifacts, such as one image per architecture. Every component must pass.</Text>
       <Heading size="small">GitHub Actions step</Heading>
       <CodeBlock text={actions} language="yaml" />
+      <Heading size="small">Download the team's decisions as OpenVEX</Heading>
+      <CodeBlock text={vex} language="bash" />
     </Stack>
   );
 }
@@ -356,6 +445,7 @@ function ConnectTab() {
 function PolicyTab() {
   const [policy, setPolicy] = useState(null);
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState('');
 
   useEffect(() => { invoke('getPolicy').then(setPolicy); }, []);
   if (!policy) return <Spinner label="Loading" />;
@@ -373,6 +463,7 @@ function PolicyTab() {
         ['blockOnSecrets', 'Block on any secret (private key, token, password)'],
         ['blockOnKev', 'Block on any known exploited vulnerability'],
         ['blockOnOpenIssues', 'Block while Highest, Blocker or Critical issues in the release are open'],
+        ['autoCreateIssues', 'Create a fix issue for each new blocking finding when CI uploads (up to 5 per upload)'],
       ].map(([key, label]) => (
         <Inline key={key} space="space.100" alignBlock="center">
           <Toggle id={key} isChecked={policy[key]} onChange={() => update({ [key]: !policy[key] })} />
@@ -389,10 +480,29 @@ function PolicyTab() {
           <Select id={key} options={SEVERITY_OPTIONS} value={optionFor(policy[key])} onChange={(option) => update({ [key]: option.value })} />
         </Box>
       ))}
+      <Box xcss={{ maxWidth: '320px' }}>
+        <Label labelFor="maxRiskDays">An accepted risk lasts at most (days)</Label>
+        <Textfield id="maxRiskDays" type="number" value={String(policy.maxRiskDays)} onChange={(event) => update({ maxRiskDays: event.target.value })} />
+      </Box>
+      {error && <SectionMessage appearance="error"><Text>{error}</Text></SectionMessage>}
       <Inline space="space.100" alignBlock="center">
-        <Button appearance="primary" onClick={async () => { setPolicy(await invoke('setPolicy', { policy })); setSaved(true); }}>Save policy</Button>
+        <Button
+          appearance="primary"
+          onClick={async () => {
+            setError('');
+            try {
+              setPolicy(await invoke('setPolicy', { policy }));
+              setSaved(true);
+            } catch (failure) {
+              setError(failure.message);
+            }
+          }}
+        >
+          Save policy
+        </Button>
         {saved && <Lozenge appearance="success">saved</Lozenge>}
       </Inline>
+      <Text>Only project administrators can change the policy. Every change is in the audit log.</Text>
     </Stack>
   );
 }
@@ -418,10 +528,12 @@ function App() {
       <Tabs id="shipgate-tabs">
         <TabList>
           <Tab>Releases</Tab>
+          <Tab>Audit log</Tab>
           <Tab>Connect CI</Tab>
           <Tab>Policy</Tab>
         </TabList>
         <TabPanel><Box xcss={{ paddingTop: 'space.200', width: '100%' }}><ReleasesTab overview={overview} /></Box></TabPanel>
+        <TabPanel><Box xcss={{ paddingTop: 'space.200', width: '100%' }}><AuditTab /></Box></TabPanel>
         <TabPanel><Box xcss={{ paddingTop: 'space.200', width: '100%' }}><ConnectTab /></Box></TabPanel>
         <TabPanel><Box xcss={{ paddingTop: 'space.200', width: '100%' }}><PolicyTab /></Box></TabPanel>
       </Tabs>

@@ -3,6 +3,7 @@
 // context describing where the user is (for example the issue they have open).
 
 import { releaseStatus, latestVersion, findFinding, triageFinding, trackFinding } from './release.js';
+import { getAudit } from './store.js';
 import { CLEARING_STATUSES, TRIAGE_LABELS } from './lib/policy.js';
 
 /** Work out the project: given explicitly, or from the issue the user is on. */
@@ -20,8 +21,12 @@ async function versionFrom(payload, project) {
 }
 
 function line(finding) {
-  const where = finding.location ? ` at ${finding.location}` : '';
-  const state = finding.triage ? ` [${TRIAGE_LABELS[finding.triage.status] ?? finding.triage.status}${finding.triage.issueKey ? ` ${finding.triage.issueKey}` : ''}]` : '';
+  const component = finding.component && finding.component !== 'default' ? ` [${finding.component}]` : '';
+  const where = `${component}${finding.location ? ` at ${finding.location}` : ''}`;
+  const decision = finding.triage;
+  const state = decision
+    ? ` [${TRIAGE_LABELS[decision.status] ?? decision.status}${decision.expired ? ' (expired)' : ''}${decision.expiresAt && !decision.expired ? ` until ${decision.expiresAt.slice(0, 10)}` : ''}${decision.issueKey ? ` ${decision.issueKey}` : ''}]`
+    : '';
   return `- ${finding.ruleId} (${finding.severity} ${finding.category})${where}: ${finding.message}${state}`;
 }
 
@@ -42,6 +47,9 @@ export async function getReleaseReadiness(payload) {
     const parts = [
       `ShipGate verdict for ${project} ${version} (build ${status.build}${status.commit ? `, commit ${status.commit.slice(0, 12)}` : ''}, scanned by ${status.tool || 'a SARIF scanner'}): ${status.verdict.toUpperCase()}.`,
     ];
+    if (status.components.length > 1) {
+      parts.push(`Components: ${status.components.map((component) => `${component.name} ${component.verdict.toUpperCase()} (build ${component.build})`).join('; ')}.`);
+    }
     if (status.reasons.length) parts.push(`Blocking reasons: ${status.reasons.join('; ')}.`);
     if (status.blocking.length) {
       parts.push('Blocking findings:', ...status.blocking.slice(0, 15).map(line));
@@ -51,10 +59,12 @@ export async function getReleaseReadiness(payload) {
       parts.push('Open top-priority issues in this release:', ...status.openIssues.map((issue) => `- ${issue.key} ${issue.summary} (${issue.priority}, ${issue.status})`));
     }
     if (status.cleared.length) {
-      parts.push(`Cleared by triage (${status.cleared.length}):`, ...status.cleared.slice(0, 10).map((finding) => `${line(finding)} - ${finding.triage.justification}`));
+      parts.push(`Cleared by triage (${status.cleared.length}):`, ...status.cleared.slice(0, 10).map((finding) => `${line(finding)} - ${finding.triage.justification} (decided ${finding.triage.at?.slice(0, 10) ?? ''})`));
     }
-    if (status.diff) {
-      parts.push(`Compared with the previous build (${status.previousBuild}): ${status.diff.introduced} new, ${status.diff.fixed} fixed.`);
+    for (const component of status.components) {
+      if (!component.diff) continue;
+      const name = status.components.length > 1 ? `${component.name}: ` : '';
+      parts.push(`${name}compared with the previous build (${component.previousBuild}): ${component.diff.introduced} new, ${component.diff.fixed} fixed.`);
     }
     parts.push(`Totals: ${status.total} findings (critical ${status.counts.critical}, high ${status.counts.high}, medium ${status.counts.medium}, low ${status.counts.low}); secrets ${status.counts.secrets}; known exploited ${status.counts.kev}.`);
     return parts.join('\n');
@@ -71,7 +81,7 @@ export async function listFindings(payload) {
     const query = String(payload.filter ?? '').trim().toLowerCase();
     const matches = status.findings.filter((finding) =>
       !query ||
-      [finding.ruleId, finding.category, finding.severity, finding.location, finding.message].some((field) =>
+      [finding.ruleId, finding.category, finding.severity, finding.location, finding.message, finding.component].some((field) =>
         String(field).toLowerCase().includes(query)));
     if (!matches.length) return `No findings in ${project} ${version} match "${query}".`;
     return [`${matches.length} finding(s) in ${project} ${version}${query ? ` matching "${query}"` : ''}:`, ...matches.slice(0, 25).map(line)].join('\n');
@@ -93,8 +103,9 @@ export async function triage(payload) {
     const justification = String(payload.justification ?? '').trim();
     if (justification.length < 10) return 'Ask the user for a justification: why this finding does not block the release.';
     const by = payload.context?.accountId ?? 'Rovo';
-    const matches = await triageFinding(project, version, payload.finding, status, justification, by);
-    return `Recorded "${TRIAGE_LABELS[status]}" for ${matches.length} finding(s) (${matches[0].ruleId}) in ${project}, with the justification: ${justification}. It applies to future builds too. Check the release again to see the new verdict.`;
+    const { matches, expiresAt } = await triageFinding(project, version, payload.finding, status, justification, by, payload.expiresInDays);
+    const until = expiresAt ? ` The accepted risk expires on ${expiresAt.slice(0, 10)}; after that the finding blocks releases again.` : '';
+    return `Recorded "${TRIAGE_LABELS[status]}" for ${matches[0].ruleId} in ${project}, with the justification: ${justification}. It applies to future builds too, and it is in the audit log.${until} Check the release again to see the new verdict.`;
   } catch (error) {
     console.error('triage', error);
     return `ShipGate could not record the decision: ${error.message}`;
@@ -122,16 +133,42 @@ export async function compareBuilds(payload) {
   try {
     const { error, project, version, status } = await resolveRelease(payload);
     if (error) return error;
-    if (!status.diff) return `${project} ${version} has only one uploaded build (${status.build}), so there is nothing to compare yet.`;
     const list = (ids) => (ids.length ? ids.join(', ') : 'none');
-    return [
-      `${project} ${version}: build ${status.build} compared with the previous build ${status.previousBuild}.`,
-      `Fixed (${status.diff.fixed} finding(s)): ${list(status.diff.fixedIds)}.`,
-      `New (${status.diff.introduced} finding(s)): ${list(status.diff.introducedIds)}.`,
-      `Current verdict: ${status.verdict.toUpperCase()}${status.reasons.length ? ` (${status.reasons.join('; ')})` : ''}.`,
-    ].join('\n');
+    const parts = [];
+    for (const component of status.components) {
+      const name = status.components.length > 1 ? `[${component.name}] ` : '';
+      if (!component.diff) {
+        parts.push(`${name}Only one build uploaded (${component.build}), so there is nothing to compare yet.`);
+        continue;
+      }
+      parts.push(
+        `${name}Build ${component.build} compared with the previous build ${component.previousBuild}.`,
+        `${name}Fixed (${component.diff.fixed} finding(s)): ${list(component.diff.fixedIds)}.`,
+        `${name}New (${component.diff.introduced} finding(s)): ${list(component.diff.introducedIds)}.`,
+      );
+    }
+    parts.push(`Current verdict for ${project} ${version}: ${status.verdict.toUpperCase()}${status.reasons.length ? ` (${status.reasons.join('; ')})` : ''}.`);
+    return parts.join('\n');
   } catch (error) {
     console.error('compareBuilds', error);
     return `ShipGate could not compare the builds: ${error.message}`;
+  }
+}
+
+export async function getAuditLog(payload) {
+  try {
+    const project = projectFrom(payload);
+    if (!project) return 'Which Jira project? Give its key, for example SG.';
+    const query = String(payload.filter ?? '').trim().toLowerCase();
+    const events = (await getAudit(project)).filter((event) =>
+      !query || `${event.action} ${event.detail}`.toLowerCase().includes(query));
+    if (!events.length) return `No audit events in ${project}${query ? ` matching "${query}"` : ''}.`;
+    return [
+      `Audit log for ${project}${query ? ` matching "${query}"` : ''} (newest first; "by" is an Atlassian account ID, CI or ShipGate):`,
+      ...events.slice(0, 25).map((event) => `- ${event.at.slice(0, 16).replace('T', ' ')} UTC, ${event.action} by ${event.by}: ${event.detail}`),
+    ].join('\n');
+  } catch (error) {
+    console.error('getAuditLog', error);
+    return `ShipGate could not read the audit log: ${error.message}`;
   }
 }

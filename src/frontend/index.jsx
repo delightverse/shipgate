@@ -223,13 +223,29 @@ function VexModal({ version, onClose }) {
   );
 }
 
-function ComponentSummary({ component, several }) {
+function ComponentSummary({ component, several, admin, version, onRemoved }) {
+  const [confirming, setConfirming] = useState(false);
   return (
     <Stack space="space.050">
-      <Text>
-        {several && <><Strong>{component.name}</Strong>{' '}<Lozenge appearance={component.verdict === 'ready' ? 'success' : 'removed'}>{component.verdict}</Lozenge>{' '}</>}
-        Build {component.build}{component.commit ? ` · commit ${component.commit.slice(0, 12)}` : ''} · {component.tool || 'SARIF scanner'} · uploaded {when(component.receivedAt)}
-      </Text>
+      <Inline space="space.100" alignBlock="center">
+        <Text>
+          {several && <><Strong>{component.name}</Strong>{' '}<Lozenge appearance={component.verdict === 'ready' ? 'success' : 'removed'}>{component.verdict}</Lozenge>{' '}</>}
+          Build {component.build}{component.commit ? ` · commit ${component.commit.slice(0, 12)}` : ''} · {component.tool || 'SARIF scanner'} · uploaded {when(component.receivedAt)}
+        </Text>
+        {several && admin && !confirming && <Button spacing="compact" appearance="subtle" onClick={() => setConfirming(true)}>Remove</Button>}
+        {confirming && (
+          <>
+            <Button
+              spacing="compact"
+              appearance="danger"
+              onClick={async () => { await invoke('removeComponent', { version, component: component.name }); setConfirming(false); onRemoved(); }}
+            >
+              Remove {component.name} from {version}
+            </Button>
+            <Button spacing="compact" appearance="subtle" onClick={() => setConfirming(false)}>Cancel</Button>
+          </>
+        )}
+      </Inline>
       {component.diff && (
         <Text>
           Since build {component.previousBuild}: {component.diff.introduced} new, {component.diff.fixed} fixed
@@ -240,7 +256,7 @@ function ComponentSummary({ component, several }) {
   );
 }
 
-function ReleaseView({ version }) {
+function ReleaseView({ version, admin }) {
   const [release, setRelease] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -273,7 +289,9 @@ function ReleaseView({ version }) {
         <Stack space="space.100">
           {release.reasons.map((reason) => <Text key={reason}>• {reason}</Text>)}
           {ready && <Text>No finding or open issue blocks this release under the project's policy.</Text>}
-          {release.components.map((component) => <ComponentSummary key={component.name} component={component} several={several} />)}
+          {release.components.map((component) => (
+            <ComponentSummary key={component.name} component={component} several={several} admin={admin} version={version} onRemoved={load} />
+          ))}
         </Stack>
       </SectionMessage>
 
@@ -346,7 +364,7 @@ function ReleasesTab({ overview }) {
         <Label labelFor="release">Release</Label>
         <Select id="release" options={options} value={selected} onChange={(option) => setSelected(option)} />
       </Box>
-      {selected && <ReleaseView key={selected.value} version={selected.value} />}
+      {selected && <ReleaseView key={selected.value} version={selected.value} admin={overview.admin} />}
     </Stack>
   );
 }

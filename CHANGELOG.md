@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 - 2026-12-16
+
+- Project administrators can remove a component from a release (audited).
+- Jira administrators can see the upload token and change the policy.
+
 ## 0.4.0 - 2026-12-17
 
 - Releases built as several components (for example one image per architecture); every component must pass.

@@ -3,7 +3,7 @@
 
 import Resolver from '@forge/resolver';
 import { webTrigger } from '@forge/api';
-import { audit, getAudit, getPolicy, getProjectToken, listReleases, rotateProjectToken, setPolicy } from './store.js';
+import { audit, getAudit, getPolicy, getProjectToken, listReleases, removeComponent, rotateProjectToken, setPolicy } from './store.js';
 import { clearTriage, releaseStatus, releaseVex, trackFinding, triageFinding } from './release.js';
 import { isProjectAdmin, projectVersions } from './jira.js';
 import { CLEARING_STATUSES } from './lib/policy.js';
@@ -40,6 +40,15 @@ resolver.define('getSetup', async ({ context }) => {
   const url = await webTrigger.getUrl('shipgate-ingest');
   // The upload token is a secret: only project administrators see it.
   return { project, url, admin, token: admin ? await getProjectToken(project) : '' };
+});
+
+resolver.define('removeComponent', async ({ payload, context }) => {
+  const project = projectOf(context);
+  await requireAdmin(project);
+  const { version, component } = payload;
+  if (!(await removeComponent(project, version, component))) throw new Error(`${version} has no component ${component}.`);
+  await audit(project, context.accountId, 'component removed', `${component} results removed from ${version}`);
+  return { ok: true };
 });
 
 resolver.define('rotateToken', async ({ context }) => {

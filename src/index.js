@@ -1,3 +1,5 @@
-export function messageLogger(payload){
-  console.log(`Logging message: ${payload.message}`);
-}
+// Entry points named in manifest.yml ("handler: index.<name>").
+
+export { handler as ingest } from './ingest.js';
+export { handler as resolver } from './resolvers.js';
+export { getReleaseReadiness, listFindings, triage, createFixIssue } from './actions.js';

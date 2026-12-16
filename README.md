@@ -70,8 +70,11 @@ upload opens a fix issue for every new blocking finding (up to 5 per upload).
 ## Trust and security
 
 - **Per-project upload tokens**, stored as Forge secrets. Only project
-  administrators can see or replace them; a token works for one project only.
-- **Project administrators only** can change the policy or the token.
+  administrators (and Jira administrators) can see or replace them; a token
+  works for one project only. A token from ShipGate 0.3 or earlier keeps
+  working until someone presses **Replace token**.
+- **Only project administrators** (and Jira administrators) can change the
+  policy or the token.
 - **Audit log** of every upload, decision (with its justification), fix issue,
   policy change and token change: who, when and what. The agent can read it.
 - Jira calls run **as the signed-in user**, so Jira's own permissions apply.

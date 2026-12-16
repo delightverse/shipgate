@@ -427,7 +427,7 @@ function ConnectTab() {
           <Button appearance="warning" onClick={async () => setSetup({ ...setup, ...(await invoke('rotateToken')) })}>Replace token</Button>
         </>
       ) : (
-        <Text>Ask a project administrator for the token.</Text>
+        <Text>Only project administrators and Jira administrators can see the token. Ask one, or ask a Jira administrator to give you the Administer Projects permission on {setup.project}.</Text>
       )}
       <Heading size="small">Upload from any CI</Heading>
       <CodeBlock text={curl} language="bash" />

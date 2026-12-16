@@ -120,10 +120,14 @@ export async function createFixIssue(projectKey, version, finding, siteUrl, { as
 export async function isProjectAdmin(projectKey) {
   const response = await api
     .asUser()
-    .requestJira(route`/rest/api/3/mypermissions?projectKey=${projectKey}&permissions=ADMINISTER_PROJECTS`);
-  if (!response.ok) return false;
+    .requestJira(route`/rest/api/3/mypermissions?projectKey=${projectKey}&permissions=ADMINISTER_PROJECTS,ADMINISTER`);
+  if (!response.ok) {
+    console.warn(`Could not check admin rights on ${projectKey}: ${response.status} ${await response.text()}`);
+    return false;
+  }
   const body = await response.json();
-  return Boolean(body.permissions?.ADMINISTER_PROJECTS?.havePermission);
+  // Project admins, and Jira admins (who can administer every project).
+  return Boolean(body.permissions?.ADMINISTER_PROJECTS?.havePermission || body.permissions?.ADMINISTER?.havePermission);
 }
 
 /** Add a comment to an issue as the app (used when a later build fixes a finding). */

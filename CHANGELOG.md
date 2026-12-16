@@ -3,6 +3,7 @@
 ## 0.4.1 - 2026-12-16
 
 - Project administrators can remove a component from a release (audited).
+- The agent asks how long to accept a risk instead of assuming the maximum.
 - Jira administrators can see the upload token and change the policy.
 
 ## 0.4.0 - 2026-12-17

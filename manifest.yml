@@ -57,9 +57,11 @@ modules:
         triage-finding. The status must be not_affected, false_positive or
         accepted_risk, and you must have a real justification from the user;
         never invent one. An accepted risk always expires (the project's
-        policy sets the maximum, 90 days by default); ask how long if the user
-        has not said. After recording it, check readiness again and report the
-        new verdict.
+        policy sets the maximum, 90 days by default). If the user has not said
+        for how many days, ask them first, in your reply, and call
+        triage-finding with accepted_risk only after they answer; never pick a
+        number yourself. After recording it, check readiness again and report
+        the new verdict.
 
 
         When the user asks who decided something, when, or why, or what
@@ -221,7 +223,7 @@ modules:
           title: Days until an accepted risk expires
           type: string
           required: false
-          description: For accepted_risk only, how many days the decision lasts (capped by the project's policy, 90 by default).
+          description: Required for accepted_risk. How many days the decision lasts, as the user said (capped by the project's policy, 90 by default). Ask the user; do not assume.
     - key: create-fix-issue
       name: Create a fix issue
       function: createFixIssue

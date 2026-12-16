@@ -1,18 +1,23 @@
 // Everything ShipGate keeps, in Forge key-value storage (KVS). Storage is only
 // reachable from backend functions, never from the browser.
 //
-// Keys (P = Jira project key, V = release name):
-//   rel:P:V    latest build of release V: { build, commit, receivedAt, tool, findings, diff, history }
-//   rels:P     index of P's releases: [{ version, build, receivedAt }]
-//   triage:P   the team's decisions: { [fingerprint]: { status, justification, by, at, issueKey } }
-//   policy:P   the project's gate policy (defaults in lib/policy.js)
-//   secret ingest-token  shared token CI must send with every upload
+// Keys (P = Jira project key, V = release name, C = component):
+//   rel:P:V        latest build of release V (single-component releases)
+//   relc:P:V:C     latest build of component C of release V (for example one image per architecture)
+//                  { build, commit, receivedAt, tool, findings, previousFingerprints, previousBuild, history }
+//   rels:P         index of P's releases: [{ version, components, receivedAt }]
+//   triage:P       the team's decisions: { [fingerprint]: { status, justification, by, at, expiresAt, issueKey, fixedIn } }
+//   policy:P       the project's gate policy (defaults in lib/policy.js)
+//   audit:P        the last 300 events: uploads, decisions, issues, policy and token changes
+//   secret token:P the token CI must send to upload results for project P
 
 import { kvs } from '@forge/kvs';
 import { randomBytes } from 'node:crypto';
 import { DEFAULT_POLICY } from './lib/policy.js';
 
 const HISTORY = 20;
+const AUDIT_EVENTS = 300;
+export const DEFAULT_COMPONENT = 'default';
 
 /** KVS keys allow a limited character set; release names can contain anything. */
 function part(value) {
@@ -20,67 +25,89 @@ function part(value) {
 }
 
 export const keys = {
-  release: (project, version) => `rel:${part(project)}:${part(version)}`,
+  release: (project, version, component = DEFAULT_COMPONENT) =>
+    component === DEFAULT_COMPONENT
+      ? `rel:${part(project)}:${part(version)}`
+      : `relc:${part(project)}:${part(version)}:${part(component)}`,
   releases: (project) => `rels:${part(project)}`,
   triage: (project) => `triage:${part(project)}`,
   policy: (project) => `policy:${part(project)}`,
+  audit: (project) => `audit:${part(project)}`,
+  token: (project) => `token:${part(project)}`,
 };
 
-/** The token CI uses; created the first time anyone asks for it. */
-export async function getIngestToken() {
-  let token = await kvs.getSecret('ingest-token');
+// ------------------------------------------------------------------ tokens
+
+/** The project's upload token; created the first time an administrator asks for it. */
+export async function getProjectToken(project) {
+  let token = await kvs.getSecret(keys.token(project));
   if (!token) {
     token = randomBytes(24).toString('hex');
-    await kvs.setSecret('ingest-token', token);
+    await kvs.setSecret(keys.token(project), token);
   }
   return token;
 }
 
-export async function rotateIngestToken() {
+export async function rotateProjectToken(project) {
   const token = randomBytes(24).toString('hex');
-  await kvs.setSecret('ingest-token', token);
+  await kvs.setSecret(keys.token(project), token);
+  await kvs.deleteSecret('ingest-token').catch(() => {}); // retire the old site-wide token
   return token;
 }
 
-export async function getRelease(project, version) {
-  return (await kvs.get(keys.release(project, version))) ?? null;
+/** Tokens that may upload for a project: its own, and the site-wide one from version 0.1. */
+export async function acceptedTokens(project) {
+  const [own, legacy] = await Promise.all([kvs.getSecret(keys.token(project)), kvs.getSecret('ingest-token')]);
+  return [own, legacy].filter(Boolean);
 }
+
+// ------------------------------------------------------------------ releases
 
 export async function listReleases(project) {
   return (await kvs.get(keys.releases(project))) ?? [];
 }
 
+/** The components uploaded for a release (older index entries have none listed). */
+export async function releaseComponents(project, version) {
+  const entry = (await listReleases(project)).find((item) => item.version === version);
+  return entry?.components?.length ? entry.components : [DEFAULT_COMPONENT];
+}
+
+export async function getComponentBuild(project, version, component = DEFAULT_COMPONENT) {
+  return (await kvs.get(keys.release(project, version, component))) ?? null;
+}
+
 /**
- * Store a new build of a release, keeping what the previous build found so the
- * difference can be shown, and a short history of earlier builds.
+ * Store a new build of one component of a release, keeping what the previous
+ * build found so the difference can be shown, and a short history.
  */
-export async function saveBuild(project, version, build) {
-  const previous = await getRelease(project, version);
+export async function saveBuild(project, version, component, build) {
+  const previous = await getComponentBuild(project, version, component);
   const history = previous
     ? [
-        {
-          build: previous.build,
-          commit: previous.commit,
-          receivedAt: previous.receivedAt,
-          findings: previous.findings.length,
-        },
+        { build: previous.build, commit: previous.commit, receivedAt: previous.receivedAt, findings: previous.findings.length },
         ...(previous.history ?? []),
       ].slice(0, HISTORY)
     : [];
   const record = {
     ...build,
     version,
+    component,
     previousFingerprints: previous ? previous.findings.map((finding) => finding.fingerprint) : null,
     previousBuild: previous?.build ?? null,
     history,
   };
-  await kvs.set(keys.release(project, version), record);
+  await kvs.set(keys.release(project, version, component), record);
 
-  const index = (await listReleases(project)).filter((entry) => entry.version !== version);
-  index.unshift({ version, build: build.build, receivedAt: build.receivedAt });
-  await kvs.set(keys.releases(project), index.slice(0, 50));
+  const index = await listReleases(project);
+  const existing = index.find((entry) => entry.version === version);
+  const components = [...new Set([...(existing?.components ?? (existing ? [DEFAULT_COMPONENT] : [])), component])];
+  const updated = [{ version, components, receivedAt: build.receivedAt }, ...index.filter((entry) => entry.version !== version)];
+  await kvs.set(keys.releases(project), updated.slice(0, 50));
   return record;
 }
+
+// ------------------------------------------------------------------ triage
 
 export async function getTriage(project) {
   return (await kvs.get(keys.triage(project))) ?? {};
@@ -97,12 +124,31 @@ export async function setTriage(project, fingerprint, decision) {
   return triage[fingerprint] ?? null;
 }
 
+// ------------------------------------------------------------------ policy
+
 export async function getPolicy(project) {
   return { ...DEFAULT_POLICY, ...((await kvs.get(keys.policy(project))) ?? {}) };
 }
 
 export async function setPolicy(project, policy) {
-  const merged = { ...DEFAULT_POLICY, ...policy };
+  const merged = { ...DEFAULT_POLICY };
+  for (const key of Object.keys(DEFAULT_POLICY)) {
+    if (policy[key] !== undefined) merged[key] = policy[key];
+  }
+  merged.maxRiskDays = Math.min(365, Math.max(1, Number.parseInt(merged.maxRiskDays, 10) || DEFAULT_POLICY.maxRiskDays));
   await kvs.set(keys.policy(project), merged);
   return merged;
+}
+
+// ------------------------------------------------------------------ audit log
+
+/** Record who did what. by is an Atlassian account ID, or "CI" / "ShipGate". */
+export async function audit(project, by, action, detail) {
+  const events = (await kvs.get(keys.audit(project))) ?? [];
+  events.unshift({ at: new Date().toISOString(), by: by ?? 'unknown', action, detail: String(detail).slice(0, 500) });
+  await kvs.set(keys.audit(project), events.slice(0, AUDIT_EVENTS));
+}
+
+export async function getAudit(project) {
+  return (await kvs.get(keys.audit(project))) ?? [];
 }

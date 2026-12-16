@@ -1,22 +1,31 @@
-// Web trigger: the URL that CI calls to upload a build's scan results.
+// Web trigger: the address CI talks to.
 //
-//   POST <web trigger URL>?project=CE&version=2.4&build=123&commit=abc
-//   Header: X-ShipGate-Token: <token shown on the ShipGate page>
+// Upload a build's scan results:
+//   POST <address>?project=SG&version=2.4&component=x86_64&build=123&commit=abc
+//   Header: X-ShipGate-Token: <the project's token>
 //   Body:   the SARIF report (application/json)
+// The fields can also be sent in a JSON wrapper:
+//   { "project": "SG", "version": "2.4", "component": "x86_64", "build": "123", "commit": "abc", "sarif": { ... } }
+// "component" is optional: use it when a release is built as several artifacts
+// (one image per architecture, frontend and backend, ...). Every component must pass.
 //
-// The fields can also be sent in a JSON wrapper instead of the query string:
-//   { "project": "CE", "version": "2.4", "build": "123", "commit": "abc", "sarif": { ... } }
+// Download the team's decisions as OpenVEX:
+//   GET <address>?project=SG&version=2.4&format=openvex   (same token header)
 
 import { timingSafeEqual } from 'node:crypto';
 import { parseSarif } from './lib/sarif.js';
-import { evaluate } from './lib/policy.js';
-import { getIngestToken, saveBuild, getTriage, getPolicy } from './store.js';
+import { compareBuilds, evaluate } from './lib/policy.js';
+import { DEFAULT_COMPONENT, acceptedTokens, audit, getPolicy, getTriage, saveBuild, setTriage } from './store.js';
+import { commentAsApp } from './jira.js';
+import { releaseStatus, releaseVex, trackFinding } from './release.js';
+
+const AUTO_ISSUES_PER_UPLOAD = 5;
 
 function reply(statusCode, body) {
   return {
     statusCode,
     headers: { 'Content-Type': ['application/json'] },
-    body: JSON.stringify(body),
+    body: JSON.stringify(body, null, 2),
   };
 }
 
@@ -32,68 +41,153 @@ function sameToken(given, expected) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+async function authorised(request, project) {
+  const auth = first(request.headers, 'authorization') ?? '';
+  const given = first(request.headers, 'x-shipgate-token') ?? auth.replace(/^Bearer\s+/i, '');
+  if (!given) return false;
+  const tokens = await acceptedTokens(project);
+  return tokens.some((token) => sameToken(given, token));
+}
+
+function cleanProject(value) {
+  const project = String(value ?? '').trim().toUpperCase();
+  return /^[A-Z][A-Z0-9_]{0,19}$/.test(project) ? project : '';
+}
+
+function cleanComponent(value) {
+  const component = String(value ?? '').trim();
+  if (!component) return DEFAULT_COMPONENT;
+  return /^[A-Za-z0-9._-]{1,40}$/.test(component) ? component : '';
+}
+
+/**
+ * After an upload: comment on fix issues whose finding is gone, and, when the
+ * policy asks for it, open fix issues for new blocking findings.
+ */
+async function automate(project, version, component, record, gate, policy) {
+  const notes = [];
+  const triage = await getTriage(project);
+
+  if (record.previousFingerprints) {
+    const { fixed, introduced } = compareBuilds(record.previousFingerprints, record.findings);
+    const told = new Set();
+    for (const fingerprint of fixed) {
+      const decision = triage[fingerprint];
+      if (!decision?.issueKey || decision.fixedIn?.some?.((entry) => entry.version === version && entry.component === component)) continue;
+      const where = component === DEFAULT_COMPONENT ? '' : ` (${component})`;
+      const rule = fingerprint.split(':')[0];
+      const once = `${decision.issueKey} ${rule}`;
+      await setTriage(project, fingerprint, {
+        fixedIn: [...(decision.fixedIn ?? []), { version, component, build: record.build, at: record.receivedAt }],
+      });
+      if (told.has(once)) continue;
+      told.add(once);
+      await commentAsApp(
+        decision.issueKey,
+        `ShipGate: ${rule} is no longer reported in build ${record.build} of release ${version}${where}. Check the fix and close this issue.`,
+      );
+      notes.push(`${decision.issueKey} told that ${rule} is fixed`);
+    }
+    if (introduced.length) notes.push(`${introduced.length} new finding(s)`);
+  }
+
+  if (policy.autoCreateIssues) {
+    const untracked = gate.blocking.filter((finding) => !triage[finding.fingerprint]);
+    for (const finding of untracked.slice(0, AUTO_ISSUES_PER_UPLOAD)) {
+      try {
+        const issue = await trackFinding(project, version, finding.fingerprint, 'ShipGate', '', { asApp: true });
+        notes.push(`${issue.key} created for ${finding.ruleId}`);
+      } catch (error) {
+        console.warn(`Could not create an issue for ${finding.ruleId}`, error);
+      }
+    }
+  }
+  return notes;
+}
+
+async function handleUpload(request) {
+  let payload;
+  try {
+    payload = JSON.parse(request.body ?? '');
+  } catch {
+    return reply(400, { error: 'The body must be JSON (a SARIF report).' });
+  }
+
+  // Either a wrapper with the SARIF inside, or bare SARIF plus query parameters.
+  const wrapped = payload && payload.sarif;
+  const query = request.queryParameters ?? {};
+  const field = (name) => (wrapped ? payload[name] : first(query, name));
+  const project = cleanProject(field('project'));
+  const version = String(field('version') ?? '').trim();
+  const component = cleanComponent(field('component') ?? field('arch'));
+  if (!project) return reply(400, { error: 'Give the Jira project key, e.g. project=SG.' });
+  if (!(await authorised(request, project))) return reply(401, { error: 'Missing or wrong X-ShipGate-Token for this project.' });
+  if (!version || version.length > 100) return reply(400, { error: 'Give the release name, e.g. version=2.4.' });
+  if (!component) return reply(400, { error: 'component may use letters, digits, ".", "_" and "-" (up to 40).' });
+
+  let parsed;
+  try {
+    parsed = parseSarif(wrapped ? payload.sarif : payload);
+  } catch (error) {
+    return reply(400, { error: error.message });
+  }
+
+  const receivedAt = new Date().toISOString();
+  const build = String(field('build') ?? '') || receivedAt;
+  const record = await saveBuild(project, version, component, {
+    build: build.slice(0, 80),
+    commit: String(field('commit') ?? '').slice(0, 64),
+    receivedAt,
+    tool: parsed.tool,
+    findings: parsed.findings,
+    truncated: parsed.truncated,
+  });
+
+  const [triage, policy] = await Promise.all([getTriage(project), getPolicy(project)]);
+  const gate = evaluate(record.findings, triage, [], policy);
+  await audit(project, 'CI', 'upload', `${version}${component === DEFAULT_COMPONENT ? '' : ` ${component}`} build ${record.build}: ${record.findings.length} findings, ${gate.verdict}`);
+  const notes = await automate(project, version, component, record, gate, policy).catch((error) => {
+    console.warn('ShipGate automation after the upload failed', error);
+    return ['automation after the upload failed; see the app logs'];
+  });
+
+  // The whole release (every component); open Jira issues are not checked
+  // here because there is no signed-in user. The page and the agent include them.
+  const release = await releaseStatus(project, version, { withJira: false });
+  return reply(200, {
+    project,
+    version,
+    component,
+    build: record.build,
+    findings: record.findings.length,
+    truncated: parsed.truncated,
+    verdict: gate.verdict,
+    reasons: gate.reasons,
+    release_verdict: release?.verdict ?? gate.verdict,
+    release_reasons: release?.reasons ?? gate.reasons,
+    actions: notes,
+  });
+}
+
+async function handleVex(request) {
+  const query = request.queryParameters ?? {};
+  const project = cleanProject(first(query, 'project'));
+  const version = String(first(query, 'version') ?? '').trim();
+  if (!project || !version) return reply(400, { error: 'Give project and version.' });
+  if (!(await authorised(request, project))) return reply(401, { error: 'Missing or wrong X-ShipGate-Token for this project.' });
+  const vex = await releaseVex(project, version);
+  if (!vex) return reply(404, { error: `No upload for ${project} ${version}.` });
+  return reply(200, vex);
+}
+
 export async function handler(request) {
   try {
-    if (request.method && request.method !== 'POST') return reply(405, { error: 'Use POST.' });
-
-    const auth = first(request.headers, 'authorization') ?? '';
-    const token = first(request.headers, 'x-shipgate-token') ?? auth.replace(/^Bearer\s+/i, '');
-    if (!sameToken(token, await getIngestToken())) return reply(401, { error: 'Missing or wrong X-ShipGate-Token.' });
-
-    let payload;
-    try {
-      payload = JSON.parse(request.body ?? '');
-    } catch {
-      return reply(400, { error: 'The body must be JSON (a SARIF report).' });
-    }
-
-    // Either a wrapper with the SARIF inside, or bare SARIF plus query parameters.
-    const wrapped = payload && payload.sarif;
-    const query = request.queryParameters ?? {};
-    const meta = {
-      project: (wrapped ? payload.project : first(query, 'project')) ?? '',
-      version: (wrapped ? payload.version : first(query, 'version')) ?? '',
-      build: String((wrapped ? payload.build : first(query, 'build')) ?? ''),
-      commit: String((wrapped ? payload.commit : first(query, 'commit')) ?? ''),
-    };
-    const project = String(meta.project).trim().toUpperCase();
-    const version = String(meta.version).trim();
-    if (!/^[A-Z][A-Z0-9_]{0,19}$/.test(project)) return reply(400, { error: 'Give the Jira project key, e.g. project=CE.' });
-    if (!version || version.length > 100) return reply(400, { error: 'Give the release name, e.g. version=2.4.' });
-
-    let parsed;
-    try {
-      parsed = parseSarif(wrapped ? payload.sarif : payload);
-    } catch (error) {
-      return reply(400, { error: error.message });
-    }
-
-    const receivedAt = new Date().toISOString();
-    const saved = await saveBuild(project, version, {
-      build: meta.build || receivedAt,
-      commit: meta.commit.slice(0, 64),
-      receivedAt,
-      tool: parsed.tool,
-      findings: parsed.findings,
-      truncated: parsed.truncated,
-    });
-
-    // Answer with the gate decision so CI can fail the pipeline on it. Open
-    // Jira issues are not checked here (there is no signed-in user); the Jira
-    // page and the Rovo agent include them.
-    const [triage, policy] = await Promise.all([getTriage(project), getPolicy(project)]);
-    const gate = evaluate(saved.findings, triage, [], policy);
-    return reply(200, {
-      project,
-      version,
-      build: saved.build,
-      findings: saved.findings.length,
-      truncated: parsed.truncated,
-      verdict: gate.verdict,
-      reasons: gate.reasons,
-    });
+    const method = (request.method ?? 'POST').toUpperCase();
+    if (method === 'POST') return await handleUpload(request);
+    if (method === 'GET') return await handleVex(request);
+    return reply(405, { error: 'Use POST to upload or GET to download OpenVEX.' });
   } catch (error) {
-    console.error('ShipGate ingest failed', error);
-    return reply(500, { error: 'ShipGate could not store this upload.' });
+    console.error('ShipGate web trigger failed', error);
+    return reply(500, { error: 'ShipGate could not handle this request.' });
   }
 }

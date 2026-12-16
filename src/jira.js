@@ -11,9 +11,14 @@ async function jiraJson(response, what) {
   return response.json();
 }
 
+/** Calls run as the user, except automation after a CI upload, which runs as the app. */
+function as(asApp) {
+  return asApp ? api.asApp() : api.asUser();
+}
+
 /** Release names (Jira "versions") defined in a project. */
-export async function projectVersions(projectKey) {
-  const response = await api.asUser().requestJira(route`/rest/api/3/project/${projectKey}/versions`);
+export async function projectVersions(projectKey, { asApp = false } = {}) {
+  const response = await as(asApp).requestJira(route`/rest/api/3/project/${projectKey}/versions`);
   const versions = await jiraJson(response, 'Reading versions');
   return versions.map((version) => ({
     id: version.id,
@@ -23,38 +28,31 @@ export async function projectVersions(projectKey) {
   }));
 }
 
-/** Priority names that mean "this must be done before release", in the order sites use them. */
+/** Priority names that mean "this must be done before release", whichever the site uses. */
 export const BLOCKING_PRIORITIES = ['Highest', 'Blocker', 'Critical'];
-
-/** The blocking priorities this site actually has (JQL rejects unknown names). */
-async function sitePriorities() {
-  const response = await api.asUser().requestJira(route`/rest/api/3/priority/search?maxResults=100`);
-  if (!response.ok) return ['Highest'];
-  const body = await response.json();
-  const names = new Set((body.values ?? []).map((priority) => priority.name));
-  const present = BLOCKING_PRIORITIES.filter((name) => names.has(name));
-  return present.length ? present : ['Highest'];
-}
 
 /**
  * Unresolved top-priority issues (Highest, Blocker or Critical) whose fix
- * version is this release. Returns [] when the release does not exist in Jira
- * (CI may upload builds for releases nobody has created yet).
+ * version is this release. The priority is checked here rather than in JQL,
+ * because JQL rejects priority names a site does not have. Returns [] when the
+ * release does not exist in Jira (CI may upload builds for releases nobody has
+ * created yet).
  */
 export async function openBlockers(projectKey, version) {
-  const priorities = (await sitePriorities()).map((name) => `"${name}"`).join(', ');
-  const jql = `project = "${projectKey}" AND fixVersion = "${version.replace(/"/g, '\\"')}" AND priority in (${priorities}) AND statusCategory != Done ORDER BY created DESC`;
+  const jql = `project = "${projectKey}" AND fixVersion = "${version.replace(/"/g, '\\"')}" AND statusCategory != Done ORDER BY created DESC`;
   const response = await api
     .asUser()
-    .requestJira(route`/rest/api/3/search/jql?jql=${jql}&fields=summary,priority,status&maxResults=50`);
+    .requestJira(route`/rest/api/3/search/jql?jql=${jql}&fields=summary,priority,status&maxResults=100`);
   if (response.status === 400) return []; // the release does not exist in Jira
   const body = await jiraJson(response, 'Searching issues');
-  return (body.issues ?? []).map((issue) => ({
-    key: issue.key,
-    summary: issue.fields?.summary ?? '',
-    status: issue.fields?.status?.name ?? '',
-    priority: issue.fields?.priority?.name ?? '',
-  }));
+  return (body.issues ?? [])
+    .filter((issue) => BLOCKING_PRIORITIES.includes(issue.fields?.priority?.name))
+    .map((issue) => ({
+      key: issue.key,
+      summary: issue.fields?.summary ?? '',
+      status: issue.fields?.status?.name ?? '',
+      priority: issue.fields?.priority?.name ?? '',
+    }));
 }
 
 /** An issue's fix versions and labels, for the issue panel. */
@@ -70,9 +68,8 @@ export async function issueBasics(issueKey) {
 }
 
 /** Pick the issue type a fix should use: Bug, then Task, then anything standard. */
-async function fixIssueType(projectKey) {
-  const response = await api
-    .asUser()
+async function fixIssueType(projectKey, asApp) {
+  const response = await as(asApp)
     .requestJira(route`/rest/api/3/issue/createmeta/${projectKey}/issuetypes?maxResults=50`);
   const body = await jiraJson(response, 'Reading issue types');
   const types = (body.issueTypes ?? body.values ?? []).filter((type) => !type.subtask);
@@ -84,8 +81,8 @@ function paragraph(text) {
 }
 
 /** Create the Jira issue that tracks fixing one finding. Returns its key. */
-export async function createFixIssue(projectKey, version, finding, siteUrl) {
-  const type = await fixIssueType(projectKey);
+export async function createFixIssue(projectKey, version, finding, siteUrl, { asApp = false } = {}) {
+  const type = await fixIssueType(projectKey, asApp);
   if (!type) throw new Error(`No issue type available in ${projectKey}.`);
 
   const fields = {
@@ -97,7 +94,7 @@ export async function createFixIssue(projectKey, version, finding, siteUrl) {
       type: 'doc',
       version: 1,
       content: [
-        paragraph(`Found by ShipGate in release ${version} (${finding.severity} ${finding.category}).`),
+        paragraph(`Found by ShipGate in release ${version}${finding.component && finding.component !== 'default' ? ` (${finding.component})` : ''}: ${finding.severity} ${finding.category}.`),
         paragraph(finding.message),
         paragraph(finding.location ? `Location: ${finding.location}` : ''),
         paragraph(finding.helpUri ? `Reference: ${finding.helpUri}` : ''),
@@ -107,10 +104,10 @@ export async function createFixIssue(projectKey, version, finding, siteUrl) {
   };
 
   // Attach the issue to the release when the release exists in Jira.
-  const versions = await projectVersions(projectKey).catch(() => []);
+  const versions = await projectVersions(projectKey, { asApp }).catch(() => []);
   if (versions.some((entry) => entry.name === version)) fields.fixVersions = [{ name: version }];
 
-  const response = await api.asUser().requestJira(route`/rest/api/3/issue`, {
+  const response = await as(asApp).requestJira(route`/rest/api/3/issue`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ fields }),
@@ -123,8 +120,23 @@ export async function createFixIssue(projectKey, version, finding, siteUrl) {
 export async function isProjectAdmin(projectKey) {
   const response = await api
     .asUser()
-    .requestJira(route`/rest/api/3/mypermissions?projectKey=${projectKey}&permissions=ADMINISTER_PROJECTS`);
-  if (!response.ok) return false;
+    .requestJira(route`/rest/api/3/mypermissions?projectKey=${projectKey}&permissions=ADMINISTER_PROJECTS,ADMINISTER`);
+  if (!response.ok) {
+    console.warn(`Could not check admin rights on ${projectKey}: ${response.status} ${await response.text()}`);
+    return false;
+  }
   const body = await response.json();
-  return Boolean(body.permissions?.ADMINISTER_PROJECTS?.havePermission);
+  // Project admins, and Jira admins (who can administer every project).
+  return Boolean(body.permissions?.ADMINISTER_PROJECTS?.havePermission || body.permissions?.ADMINISTER?.havePermission);
+}
+
+/** Add a comment to an issue as the app (used when a later build fixes a finding). */
+export async function commentAsApp(issueKey, text) {
+  const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ body: { type: 'doc', version: 1, content: [paragraph(text)] } }),
+  });
+  if (!response.ok) console.warn(`Could not comment on ${issueKey}: ${response.status}`);
+  return response.ok;
 }

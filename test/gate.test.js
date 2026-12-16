@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseSarif, severityFromScore } from '../src/lib/sarif.js';
-import { evaluate, compareBuilds, DEFAULT_POLICY } from '../src/lib/policy.js';
+import { evaluate, evaluateComponents, compareBuilds, DEFAULT_POLICY } from '../src/lib/policy.js';
+import { openVex } from '../src/lib/vex.js';
 
 const load = (name) => parseSarif(readFileSync(new URL(`./fixtures/${name}.sarif`, import.meta.url), 'utf8'));
 const v1 = load('gateway-v1');
@@ -41,7 +42,7 @@ test('the first image is blocked for secrets, hardening and critical vulnerabili
   assert.deepEqual(gate.reasons.sort(), ['2 × critical vulnerability', '2 × high hardening', '2 × secret in the build'].sort());
 });
 
-test('triage clears findings, and an open Highest issue blocks', () => {
+test('triage clears findings, and an open top-priority issue blocks', () => {
   const blocking = evaluate(v2.findings).blocking;
   assert.deepEqual(blocking.map((finding) => finding.ruleId).sort(), ['CVE-2008-3844', 'CVE-2025-69720']);
 
@@ -75,4 +76,46 @@ test('builds are compared by fingerprint', () => {
 test('input that is not SARIF is refused', () => {
   assert.throws(() => parseSarif('{"hello": 1}'), /Not a SARIF document/);
   assert.throws(() => parseSarif('not json'));
+});
+
+test('an accepted risk clears a finding only until it expires', () => {
+  const [finding] = evaluate(v2.findings).blocking;
+  const now = new Date('2026-12-17T00:00:00Z');
+  const decision = (expiresAt) => ({ [finding.fingerprint]: { status: 'accepted_risk', justification: 'test', expiresAt } });
+  assert.equal(evaluate(v2.findings, decision('2027-01-01T00:00:00Z'), [], DEFAULT_POLICY, now).cleared.length, 1);
+  const expired = evaluate(v2.findings, decision('2026-12-01T00:00:00Z'), [], DEFAULT_POLICY, now);
+  assert.equal(expired.cleared.length, 0);
+  assert.ok(expired.reasons.includes('1 accepted risk expired'));
+  assert.equal(expired.blocking.find((entry) => entry.fingerprint === finding.fingerprint).triage.expired, true);
+});
+
+test('a release built as several components passes only when every component passes', () => {
+  const triage = Object.fromEntries(evaluate(v2.findings).blocking.map((finding) => [finding.fingerprint, { status: 'not_affected', justification: 'test' }]));
+  const release = evaluateComponents([{ name: 'x86_64', findings: v2.findings }, { name: 'aarch64le', findings: demo.findings }], triage);
+  assert.equal(release.verdict, 'blocked');
+  assert.deepEqual(release.components.map((component) => component.verdict), ['ready', 'blocked']);
+  assert.ok(release.reasons.every((reason) => reason.startsWith('aarch64le: ')));
+  assert.ok(release.blocking.every((finding) => finding.component === 'aarch64le'));
+  const single = evaluateComponents([{ name: 'default', findings: v1.findings }]);
+  assert.ok(!single.reasons.some((reason) => reason.startsWith('default:')), 'no component prefix for one component');
+});
+
+test('OpenVEX export reflects the team decisions', () => {
+  const findings = v2.findings.map((finding) => ({
+    ...finding,
+    triage:
+      finding.ruleId === 'CVE-2008-3844' ? { status: 'not_affected', justification: 'Trojaned 2008 Red Hat packages only.', at: '2026-12-16T00:00:00Z' }
+      : finding.ruleId === 'CVE-2025-69720' ? { status: 'tracked', issueKey: 'SG-2' }
+      : null,
+  }));
+  const vex = openVex('SG', '1.0.0', findings, new Date('2026-12-17T00:00:00Z'));
+  assert.equal(vex['@context'], 'https://openvex.dev/ns/v0.2.0');
+  const byId = Object.fromEntries(vex.statements.map((statement) => [statement.vulnerability.name, statement]));
+  assert.equal(byId['CVE-2008-3844'].status, 'not_affected');
+  assert.match(byId['CVE-2008-3844'].impact_statement, /Trojaned/);
+  assert.equal(byId['CVE-2025-69720'].status, 'affected');
+  assert.match(byId['CVE-2025-69720'].action_statement, /SG-2/);
+  assert.ok(vex.statements.every((statement) => /^(CVE|GHSA)-/.test(statement.vulnerability.name)), 'only vulnerabilities');
+  assert.equal(byId['CVE-2007-2768'].status, 'under_investigation');
+  assert.equal(byId['CVE-2007-2768'].products[0]['@id'], 'pkg:generic/sg@1.0.0');
 });

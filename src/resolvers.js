@@ -3,9 +3,9 @@
 
 import Resolver from '@forge/resolver';
 import { webTrigger } from '@forge/api';
-import { getIngestToken, rotateIngestToken, listReleases, getPolicy, setPolicy, setTriage } from './store.js';
-import { releaseStatus, triageFinding, trackFinding } from './release.js';
-import { projectVersions, isProjectAdmin } from './jira.js';
+import { audit, getAudit, getPolicy, getProjectToken, listReleases, rotateProjectToken, setPolicy } from './store.js';
+import { clearTriage, releaseStatus, releaseVex, trackFinding, triageFinding } from './release.js';
+import { isProjectAdmin, projectVersions } from './jira.js';
 import { CLEARING_STATUSES } from './lib/policy.js';
 
 const resolver = new Resolver();
@@ -17,54 +17,55 @@ function projectOf(context) {
   return key;
 }
 
-function siteOf(context) {
-  return context?.siteUrl ?? '';
-}
-
-resolver.define('getOverview', async ({ context }) => {
-  const project = projectOf(context);
-  const [releases, versions] = await Promise.all([listReleases(project), projectVersions(project).catch(() => [])]);
-  return { project, releases, versions };
-});
-
-resolver.define('getRelease', async ({ payload, context }) => {
-  return releaseStatus(projectOf(context), payload.version);
-});
-
 /** Settings that let someone upload results or relax the gate are for project admins. */
 async function requireAdmin(project) {
   if (!(await isProjectAdmin(project))) throw new Error('Only project administrators can change this.');
 }
+
+resolver.define('getOverview', async ({ context }) => {
+  const project = projectOf(context);
+  const [releases, versions, admin] = await Promise.all([
+    listReleases(project),
+    projectVersions(project).catch(() => []),
+    isProjectAdmin(project),
+  ]);
+  return { project, releases, versions, admin };
+});
+
+resolver.define('getRelease', async ({ payload, context }) => releaseStatus(projectOf(context), payload.version));
 
 resolver.define('getSetup', async ({ context }) => {
   const project = projectOf(context);
   const admin = await isProjectAdmin(project);
   const url = await webTrigger.getUrl('shipgate-ingest');
   // The upload token is a secret: only project administrators see it.
-  return { project, url, admin, token: admin ? await getIngestToken() : '' };
+  return { project, url, admin, token: admin ? await getProjectToken(project) : '' };
 });
 
 resolver.define('rotateToken', async ({ context }) => {
-  await requireAdmin(projectOf(context));
-  return { token: await rotateIngestToken() };
+  const project = projectOf(context);
+  await requireAdmin(project);
+  const token = await rotateProjectToken(project);
+  await audit(project, context.accountId, 'token replaced', 'The previous upload token no longer works.');
+  return { token };
 });
 
 resolver.define('triage', async ({ payload, context }) => {
   const project = projectOf(context);
-  const status = payload.status;
-  if (status === 'clear') {
-    await setTriage(project, payload.fingerprint, null);
+  if (payload.status === 'clear') {
+    await clearTriage(project, payload.fingerprint, context.accountId);
     return { ok: true };
   }
-  if (!CLEARING_STATUSES.includes(status)) throw new Error(`Unknown status ${status}.`);
-  if (!String(payload.justification ?? '').trim()) throw new Error('Give a justification.');
-  await triageFinding(project, payload.version, payload.fingerprint, status, payload.justification.trim(), context.accountId);
-  return { ok: true };
+  if (!CLEARING_STATUSES.includes(payload.status)) throw new Error(`Unknown decision ${payload.status}.`);
+  const justification = String(payload.justification ?? '').trim();
+  if (justification.length < 10) throw new Error('Give a justification of at least 10 characters.');
+  const result = await triageFinding(project, payload.version, payload.fingerprint, payload.status, justification, context.accountId, payload.expiresInDays);
+  return { ok: true, expiresAt: result.expiresAt };
 });
 
 resolver.define('createIssue', async ({ payload, context }) => {
   const project = projectOf(context);
-  const issue = await trackFinding(project, payload.version, payload.fingerprint, context.accountId, siteOf(context));
+  const issue = await trackFinding(project, payload.version, payload.fingerprint, context.accountId, context.siteUrl ?? '');
   return { key: issue.key, existed: issue.existed };
 });
 
@@ -73,7 +74,15 @@ resolver.define('getPolicy', async ({ context }) => getPolicy(projectOf(context)
 resolver.define('setPolicy', async ({ payload, context }) => {
   const project = projectOf(context);
   await requireAdmin(project);
-  return setPolicy(project, payload.policy ?? {});
+  const before = await getPolicy(project);
+  const after = await setPolicy(project, payload.policy ?? {});
+  const changes = Object.keys(after).filter((key) => before[key] !== after[key]).map((key) => `${key}: ${before[key]} → ${after[key]}`);
+  if (changes.length) await audit(project, context.accountId, 'policy changed', changes.join('; '));
+  return after;
 });
+
+resolver.define('getAudit', async ({ context }) => getAudit(projectOf(context)));
+
+resolver.define('getVex', async ({ payload, context }) => releaseVex(projectOf(context), payload.version));
 
 export const handler = resolver.getDefinitions();

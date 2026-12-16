@@ -56,8 +56,20 @@ modules:
         When the user decides a finding does not block the release, call
         triage-finding. The status must be not_affected, false_positive or
         accepted_risk, and you must have a real justification from the user;
-        never invent one. After recording it, check readiness again and report
-        the new verdict.
+        never invent one. An accepted risk always expires (the project's
+        policy sets the maximum, 90 days by default); ask how long if the user
+        has not said. After recording it, check readiness again and report the
+        new verdict.
+
+
+        When the user asks who decided something, when, or why, or what
+        happened recently (uploads, decisions, policy changes), call
+        get-audit-log.
+
+
+        A release can be built as several components (for example one image
+        per architecture); every component must pass. Name the component when
+        a finding or reason applies to only one.
 
 
         When the user wants a finding fixed, call create-fix-issue and give the
@@ -73,12 +85,14 @@ modules:
         - What is blocking the release, and what should we do first?
         - Show the critical vulnerabilities in this release
         - What did the last build fix?
+        - Who accepted risks in this project, and why?
       actions:
         - get-release-readiness
         - list-findings
         - compare-builds
         - triage-finding
         - create-fix-issue
+        - get-audit-log
 
   # The same actions as tools for Rovo Studio agents and outside MCP clients.
   rovo:mcp:
@@ -90,6 +104,7 @@ modules:
         - compare-builds
         - triage-finding
         - create-fix-issue
+        - get-audit-log
 
   action:
     - key: get-release-readiness
@@ -150,6 +165,25 @@ modules:
           type: string
           required: false
           description: The release name. Leave empty for the latest uploaded release.
+    - key: get-audit-log
+      name: Get the audit log
+      function: getAuditLog
+      actionVerb: GET
+      description: >
+        Returns the project's audit log, newest first: uploads from CI, triage
+        decisions with their justifications, fix issues created, policy and
+        token changes, with who and when.
+      inputs:
+        projectKey:
+          title: Jira project key
+          type: string
+          required: false
+          description: The Jira project key, for example SG.
+        filter:
+          title: Filter
+          type: string
+          required: false
+          description: Text to match, such as a CVE id, triage, policy or upload.
     - key: triage-finding
       name: Triage a finding
       function: triage
@@ -183,6 +217,11 @@ modules:
           type: string
           required: true
           description: Why the finding does not block the release, in the user's words.
+        expiresInDays:
+          title: Days until an accepted risk expires
+          type: string
+          required: false
+          description: For accepted_risk only, how many days the decision lasts (capped by the project's policy, 90 by default).
     - key: create-fix-issue
       name: Create a fix issue
       function: createFixIssue
@@ -222,6 +261,8 @@ modules:
       handler: index.compareBuilds
     - key: issuePanel
       handler: index.issuePanel
+    - key: getAuditLog
+      handler: index.getAuditLog
 
 resources:
   - key: main

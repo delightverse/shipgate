@@ -220,12 +220,16 @@ function ReleaseView({ version }) {
             Build {release.build}{release.commit ? ` · commit ${release.commit.slice(0, 12)}` : ''} · {release.tool || 'SARIF scanner'} · uploaded {when(release.receivedAt)}
           </Text>
           {release.diff && (
-            <Text>Since build {release.previousBuild}: {release.diff.introduced} new, {release.diff.fixed} fixed.</Text>
+            <Text>
+              Since build {release.previousBuild}: {release.diff.introduced} new, {release.diff.fixed} fixed
+              {release.diff.fixedIds.length ? ` (${release.diff.fixedIds.join(', ')})` : ''}.
+            </Text>
           )}
         </Stack>
       </SectionMessage>
 
-      <Inline space="space.200">
+      <Inline space="space.200" alignBlock="center">
+        <Button spacing="compact" appearance="subtle" isDisabled={loading} onClick={load}>{loading ? 'Refreshing…' : 'Refresh'}</Button>
         <Lozenge appearance="removed" isBold>{release.counts.critical} critical</Lozenge>
         <Lozenge appearance="removed">{release.counts.high} high</Lozenge>
         <Lozenge appearance="moved">{release.counts.medium} medium</Lozenge>
@@ -236,9 +240,9 @@ function ReleaseView({ version }) {
 
       {release.openIssues.length > 0 && (
         <Stack space="space.100">
-          <Heading size="small">Open Highest-priority issues in {version}</Heading>
+          <Heading size="small">Open top-priority issues in {version}</Heading>
           {release.openIssues.map((issue) => (
-            <Text key={issue.key}><Link href={`/browse/${issue.key}`}>{issue.key}</Link> {issue.summary} ({issue.status})</Text>
+            <Text key={issue.key}><Link href={`/browse/${issue.key}`}>{issue.key}</Link> {issue.summary} ({issue.priority}, {issue.status})</Text>
           ))}
         </Stack>
       )}
@@ -368,7 +372,7 @@ function PolicyTab() {
       {[
         ['blockOnSecrets', 'Block on any secret (private key, token, password)'],
         ['blockOnKev', 'Block on any known exploited vulnerability'],
-        ['blockOnOpenIssues', 'Block while Highest-priority issues in the release are open'],
+        ['blockOnOpenIssues', 'Block while Highest, Blocker or Critical issues in the release are open'],
       ].map(([key, label]) => (
         <Inline key={key} space="space.100" alignBlock="center">
           <Toggle id={key} isChecked={policy[key]} onChange={() => update({ [key]: !policy[key] })} />

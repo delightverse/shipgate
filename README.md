@@ -8,8 +8,8 @@ together three things teams usually check in three places:
   nearly every scanner writes.
 - **What the team decided:** triage decisions such as "not affected" or
   "accepted risk", each with a justification, kept across builds.
-- **What work is still open:** unresolved Highest-priority issues in the
-  release.
+- **What work is still open:** unresolved top-priority issues (Highest,
+  Blocker or Critical) in the release.
 
 From these, ShipGate gives each Jira release a verdict, **ready** or
 **blocked**, with the reasons, and tells CI so a blocked build stops there.
@@ -21,17 +21,20 @@ Codegeist 2026 (Apps for Software Teams).
 
 | Part | What it does |
 |---|---|
+| **ShipGate on every issue** | A panel beside each issue: whether its release is ready or blocked and why, whether the issue itself is a blocker, and for fix issues, whether the finding is gone from the latest build. |
 | **ShipGate project page** | Each release's verdict and reasons, the blocking findings, what changed since the previous build, and buttons to triage a finding or create a fix issue. Tabs to connect CI and set the policy. |
 | **Release Gatekeeper** (Rovo agent) | Ask "Can we ship 2.4?" or "What's blocking the release?" in Rovo. It explains the verdict, lists findings, records triage decisions with your justification, and creates fix issues. |
 | **Upload address** (web trigger) | CI posts each build's SARIF report here and gets the verdict back. |
 
-Rovo actions: `get-release-readiness`, `list-findings`, `triage-finding`,
-`create-fix-issue`.
+Rovo actions: `get-release-readiness`, `list-findings`, `compare-builds`,
+`triage-finding`, `create-fix-issue`. The same actions are exposed as an MCP
+server (`rovo:mcp`), so agents built in Rovo Studio, and MCP clients a site
+admin allows, can use them as tools.
 
 ## The gate
 
 A release is **blocked** when a finding the team has not cleared matches the
-project's policy, or when a Highest-priority issue in the release is still
+project's policy, or when a top-priority issue in the release is still
 open. The default policy:
 
 | Finding | Blocks when |
@@ -41,7 +44,7 @@ open. The default policy:
 | Vulnerability | critical |
 | Hardening problem | high or above |
 | Other security finding | high or above |
-| Open issue with priority Highest and fix version = the release | always |
+| Open issue with priority Highest, Blocker or Critical (whichever the site uses) and fix version = the release | always |
 
 Project administrators change it on the **Policy** tab. A finding is cleared by
 a triage decision: **not affected**, **false positive** or **accepted risk**,
@@ -110,8 +113,10 @@ forge logs -e development
 | `src/jira.js` | Jira REST calls, made as the signed-in user |
 | `src/release.js` | Shared release logic for the page and the agent |
 | `src/resolvers.js` | Backend for the project page |
-| `src/actions.js` | Rovo actions |
+| `src/actions.js` | Rovo actions (also the MCP tools) |
+| `src/issue-panel.js` | Backend for the panel on issues |
 | `src/frontend/index.jsx` | The project page (UI Kit) |
+| `src/frontend/issue-panel.jsx` | The panel on issues (UI Kit) |
 | `test/` | Tests using real reports from qnx-sensor-gateway's CI |
 
 ## Security

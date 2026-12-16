@@ -5,6 +5,11 @@ import { evaluate, compareBuilds } from './lib/policy.js';
 import { getRelease, getTriage, getPolicy, listReleases, setTriage } from './store.js';
 import { openBlockers, createFixIssue } from './jira.js';
 
+/** Fingerprints start with the rule id ("CVE-2025-1:abc…"); list each rule once. */
+function ruleIds(fingerprints) {
+  return [...new Set(fingerprints.map((fingerprint) => fingerprint.split(':')[0]))];
+}
+
 /** A release with its gate verdict, or null if CI never uploaded it. */
 export async function releaseStatus(projectKey, version, { withJira = true } = {}) {
   const release = await getRelease(projectKey, version);
@@ -25,7 +30,12 @@ export async function releaseStatus(projectKey, version, { withJira = true } = {
     tool: release.tool,
     total: release.findings.length,
     previousBuild: release.previousBuild,
-    diff: diff && { introduced: diff.introduced.length, fixed: diff.fixed.length, introducedIds: diff.introduced },
+    diff: diff && {
+      introduced: diff.introduced.length,
+      fixed: diff.fixed.length,
+      introducedIds: ruleIds(diff.introduced),
+      fixedIds: ruleIds(diff.fixed),
+    },
     history: release.history,
     policy,
     ...gate,
@@ -80,4 +90,11 @@ export async function trackFinding(projectKey, version, idOrRule, by, siteUrl) {
     });
   }
   return { ...issue, finding, existed: false };
+}
+
+/** Which finding (if any) an issue was created to fix, from the triage records. */
+export async function findingTrackedBy(projectKey, issueKey) {
+  const triage = await getTriage(projectKey);
+  const match = Object.entries(triage).find(([, decision]) => decision.issueKey === issueKey);
+  return match ? { fingerprint: match[0], ruleId: match[0].split(':')[0], ...match[1] } : null;
 }

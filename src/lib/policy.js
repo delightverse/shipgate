@@ -10,7 +10,7 @@ export const DEFAULT_POLICY = {
   vulnerabilitySeverity: 'critical', // vulnerabilities at or above this block
   hardeningSeverity: 'high', // hardening problems at or above this block
   codeSeverity: 'high', // other security findings at or above this block
-  blockOnOpenIssues: true, // unresolved Highest-priority issues in the release block
+  blockOnOpenIssues: true, // unresolved Highest, Blocker or Critical issues in the release block
 };
 
 /** Triage decisions that take a finding out of the gate (VEX-style). */
@@ -41,7 +41,7 @@ function blockingReason(finding, policy) {
  * Evaluate a release.
  *   findings   from parseSarif()
  *   triage     { [fingerprint]: { status, justification, by, at, issueKey } }
- *   openIssues [{ key, summary, priority }] unresolved blockers in the release
+ *   openIssues [{ key, summary, priority }] unresolved top-priority issues in the release
  * Returns { verdict: "ready" | "blocked", reasons: [...], blocking: [...], cleared: [...], counts }.
  */
 export function evaluate(findings, triage = {}, openIssues = [], policy = DEFAULT_POLICY) {
@@ -70,7 +70,7 @@ export function evaluate(findings, triage = {}, openIssues = [], policy = DEFAUL
   for (const finding of blocking) byReason.set(finding.reason, (byReason.get(finding.reason) ?? 0) + 1);
   for (const [reason, count] of byReason) reasons.push(`${count} × ${reason}`);
   if (effective.blockOnOpenIssues && openIssues.length > 0) {
-    reasons.push(`${openIssues.length} open Highest-priority issue${openIssues.length === 1 ? '' : 's'} in this release`);
+    reasons.push(`${openIssues.length} open top-priority issue${openIssues.length === 1 ? '' : 's'} in this release`);
   }
 
   return {

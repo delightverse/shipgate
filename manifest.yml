@@ -3,6 +3,7 @@ modules:
   jira:projectPage:
     - key: shipgate-project-page
       resource: main
+      icon: resource:brand;shipgate.svg
       resolver:
         function: resolver
       render: native
@@ -14,7 +15,7 @@ modules:
     - key: shipgate-dashboard
       title: ShipGate release readiness
       description: Which releases are safe to ship, why the others are blocked, and accepted security risks about to expire.
-      thumbnail: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      thumbnail: https://raw.githubusercontent.com/delightverse/shipgate/master/assets/shipgate-logo-128.png
       resource: gadget
       resolver:
         function: dashboard
@@ -33,6 +34,7 @@ modules:
   jira:issueContext:
     - key: shipgate-issue-context
       resource: issue
+      icon: resource:brand;shipgate.svg
       resolver:
         function: issuePanel
       render: native
@@ -51,6 +53,7 @@ modules:
   rovo:agent:
     - key: release-gatekeeper
       name: Release Gatekeeper
+      icon: resource:brand;shipgate.svg
       description: Tells you whether a release is safe to ship, why, and helps clear what blocks it.
       prompt: >
         You are the Release Gatekeeper for a software team. ShipGate collects the
@@ -303,6 +306,8 @@ resources:
     path: src/frontend/issue-panel.jsx
   - key: gadget
     path: src/frontend/dashboard.jsx
+  - key: brand
+    path: static/brand
 
 permissions:
   scopes:

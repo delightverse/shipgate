@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1 - 2026-12-17
+
+- ShipGate logo on the project page tab, the issue panel, the Release Gatekeeper agent and the dashboard gadget.
+
 ## 0.6.0 - 2026-12-17
 
 - Two-person rule: only project administrators can clear critical, known-exploited or secret findings (policy setting, on by default).

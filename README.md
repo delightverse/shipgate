@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/shipgate-logo.svg" alt="ShipGate logo" width="96"></p>
+
 # ShipGate
 
 **Is this release safe to ship?** ShipGate answers that inside Jira, for every

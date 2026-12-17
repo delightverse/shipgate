@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 - 2026-12-17
+
+- Read-only verdict for deploy pipelines and Jira Automation: `GET …&format=status`.
+- Reports over 5 MB are refused with a clear message.
+- Privacy policy, terms of service and security policy.
+
 ## 0.6.1 - 2026-12-17
 
 - ShipGate logo on the project page tab, the issue panel, the Release Gatekeeper agent and the dashboard gadget.

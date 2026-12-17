@@ -551,6 +551,10 @@ function ConnectTab() {
     `  -H "X-ShipGate-Token: $SHIPGATE_TOKEN" -H "Content-Type: application/json" \\`,
     `  --data-binary @results.sarif`,
   ].join('\n');
+  const status = [
+    `curl -fsS "${setup.url}?project=${setup.project}&version=2.4&format=status" -H "X-ShipGate-Token: $SHIPGATE_TOKEN" > status.json`,
+    'test "$(jq -r .ready status.json)" = true   # stop the deploy unless the release is ready',
+  ].join('\n');
   const vex = `curl -fsS "${setup.url}?project=${setup.project}&version=2.4&format=openvex" -H "X-ShipGate-Token: $SHIPGATE_TOKEN" > shipgate.openvex.json`;
   const actions = [
     '- name: Send scan results to ShipGate',
@@ -583,6 +587,9 @@ function ConnectTab() {
       <Text>component is optional: use it when a release is built as several artifacts, such as one image per architecture. Every component must pass.</Text>
       <Heading size="small">GitHub Actions step</Heading>
       <CodeBlock text={actions} language="yaml" />
+      <Heading size="small">Check the verdict before deploying (read-only)</Heading>
+      <Text>For deploy pipelines and Jira Automation ("Send web request"): returns the verdict, the reasons and the sign-off as JSON.</Text>
+      <CodeBlock text={status} language="bash" />
       <Heading size="small">Download the team's decisions as OpenVEX</Heading>
       <CodeBlock text={vex} language="bash" />
     </Stack>

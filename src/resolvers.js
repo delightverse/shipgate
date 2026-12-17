@@ -4,9 +4,10 @@
 import Resolver from '@forge/resolver';
 import { webTrigger } from '@forge/api';
 import { audit, getAudit, getPolicy, getProjectToken, listReleases, rememberProject, removeComponent, rotateProjectToken, setPolicy } from './store.js';
-import { clearTriage, releaseStatus, releaseVex, trackFinding, triageFinding } from './release.js';
+import { clearTriage, releaseEvidenceRecord, releaseStatus, releaseVex, signOffRelease, signoffState, trackFinding, triageFinding } from './release.js';
 import { isProjectAdmin, projectVersions } from './jira.js';
 import { CLEARING_STATUSES } from './lib/policy.js';
+import { verifyChain } from './lib/evidence.js';
 
 const resolver = new Resolver();
 
@@ -33,7 +34,21 @@ resolver.define('getOverview', async ({ context }) => {
   return { project, releases, versions, admin };
 });
 
-resolver.define('getRelease', async ({ payload, context }) => releaseStatus(projectOf(context), payload.version));
+resolver.define('getRelease', async ({ payload, context }) => {
+  const project = projectOf(context);
+  const status = await releaseStatus(project, payload.version);
+  if (!status) return null;
+  return { ...status, signoff: await signoffState(project, payload.version, status) };
+});
+
+resolver.define('signOff', async ({ payload, context }) => {
+  const project = projectOf(context);
+  await requireAdmin(project);
+  const signoff = await signOffRelease(project, payload.version, context.accountId, payload.note);
+  return { digest: signoff.digest, at: signoff.at };
+});
+
+resolver.define('getEvidence', async ({ payload, context }) => releaseEvidenceRecord(projectOf(context), payload.version));
 
 resolver.define('getSetup', async ({ context }) => {
   const project = projectOf(context);
@@ -69,7 +84,9 @@ resolver.define('triage', async ({ payload, context }) => {
   if (!CLEARING_STATUSES.includes(payload.status)) throw new Error(`Unknown decision ${payload.status}.`);
   const justification = String(payload.justification ?? '').trim();
   if (justification.length < 10) throw new Error('Give a justification of at least 10 characters.');
-  const result = await triageFinding(project, payload.version, payload.fingerprint, payload.status, justification, context.accountId, payload.expiresInDays);
+  const result = await triageFinding(project, payload.version, payload.fingerprint, payload.status, justification, context.accountId, payload.expiresInDays, {
+    isAdmin: await isProjectAdmin(project),
+  });
   return { ok: true, expiresAt: result.expiresAt };
 });
 
@@ -91,7 +108,10 @@ resolver.define('setPolicy', async ({ payload, context }) => {
   return after;
 });
 
-resolver.define('getAudit', async ({ context }) => getAudit(projectOf(context)));
+resolver.define('getAudit', async ({ context }) => {
+  const events = await getAudit(projectOf(context));
+  return { events, integrity: verifyChain(events) };
+});
 
 resolver.define('getVex', async ({ payload, context }) => releaseVex(projectOf(context), payload.version));
 

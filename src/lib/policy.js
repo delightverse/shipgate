@@ -13,7 +13,17 @@ export const DEFAULT_POLICY = {
   blockOnOpenIssues: true, // unresolved Highest, Blocker or Critical issues in the release block
   maxRiskDays: 90, // an accepted risk lasts at most this many days, then blocks again
   autoCreateIssues: false, // create a fix issue for each new blocking finding on upload
+  adminForHighRisk: true, // only project admins may clear critical, known-exploited or secret findings
 };
+
+/**
+ * Whether clearing this finding needs a project administrator (two people:
+ * the developer who found it cannot wave it through alone).
+ */
+export function needsAdmin(finding, policy = DEFAULT_POLICY) {
+  if (!policy.adminForHighRisk) return false;
+  return finding.severity === 'critical' || Boolean(finding.kev) || finding.category === 'secret';
+}
 
 /** Triage decisions that take a finding out of the gate (VEX-style). */
 export const CLEARING_STATUSES = ['not_affected', 'false_positive', 'accepted_risk'];

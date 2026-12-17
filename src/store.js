@@ -14,6 +14,7 @@
 import { kvs } from '@forge/kvs';
 import { randomBytes } from 'node:crypto';
 import { DEFAULT_POLICY } from './lib/policy.js';
+import { chainEntry } from './lib/evidence.js';
 
 const HISTORY = 20;
 const AUDIT_EVENTS = 300;
@@ -35,6 +36,7 @@ export const keys = {
   audit: (project) => `audit:${part(project)}`,
   token: (project) => `token:${part(project)}`,
   projects: () => 'projects',
+  signoff: (project, version) => `signoff:${part(project)}:${part(version)}`,
 };
 
 // ------------------------------------------------------------------ projects
@@ -176,10 +178,28 @@ export async function setPolicy(project, policy) {
 // ------------------------------------------------------------------ audit log
 
 /** Record who did what. by is an Atlassian account ID, or "CI" / "ShipGate". */
+/**
+ * Append to the project's audit log. Each entry carries the SHA-256 of the one
+ * before it, so a changed or removed entry breaks the chain (verifyChain).
+ */
 export async function audit(project, by, action, detail) {
   const events = (await kvs.get(keys.audit(project))) ?? [];
-  events.unshift({ at: new Date().toISOString(), by: by ?? 'unknown', action, detail: String(detail).slice(0, 500) });
+  const previous = events.find((event) => event.hash)?.hash ?? null;
+  events.unshift(chainEntry(previous, { at: new Date().toISOString(), by: by ?? 'unknown', action, detail: String(detail).slice(0, 500) }));
   await kvs.set(keys.audit(project), events.slice(0, AUDIT_EVENTS));
+  return events[0];
+}
+
+// ------------------------------------------------------------------ sign-offs
+
+/** Sign-offs of a release, newest first. */
+export async function getSignoffs(project, version) {
+  return (await kvs.get(keys.signoff(project, version))) ?? [];
+}
+
+export async function addSignoff(project, version, signoff) {
+  const list = await getSignoffs(project, version);
+  await kvs.set(keys.signoff(project, version), [signoff, ...list].slice(0, 20));
 }
 
 export async function getAudit(project) {

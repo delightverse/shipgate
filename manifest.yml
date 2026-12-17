@@ -81,7 +81,13 @@ modules:
         for how many days, ask them first, in your reply, and call
         triage-finding with accepted_risk only after they answer; never pick a
         number yourself. After recording it, check readiness again and report
-        the new verdict.
+        the new verdict. Clearing a critical, known-exploited or secret finding
+        needs a project administrator (two-person rule); if ShipGate refuses
+        for that reason, say so plainly and offer to create a fix issue instead.
+        You cannot sign off a release: a project administrator does that on the
+        ShipGate page. When readiness reports a sign-off, say whether the
+        release still matches it. When you read the audit log, mention whether
+        its hash chain is intact.
 
 
         When the user asks who decided something, when, or why, or what

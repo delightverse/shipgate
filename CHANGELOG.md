@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 - 2026-12-17
+
+- Two-person rule: only project administrators can clear critical, known-exploited or secret findings (policy setting, on by default).
+- Tamper-evident audit log: each entry holds the SHA-256 of the one before; the page and the agent report whether the chain is intact.
+- Release sign-off with evidence (builds, findings, decisions, policy) and its SHA-256; shown as out of date when anything changes; download with `format=evidence`.
+- README roadmap: fix deadlines, baseline mode, approval requests.
+
 ## 0.5.0 - 2026-12-17
 
 - Dashboard gadget: release verdicts across projects (only those the viewer can see) and accepted risks expiring soon.

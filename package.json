@@ -1,6 +1,6 @@
 {
   "name": "shipgate",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Release security gate for Jira: CI scan results, triage decisions and open work in one verdict, with a Rovo agent.",
   "private": true,
   "license": "Apache-2.0",

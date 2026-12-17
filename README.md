@@ -66,6 +66,17 @@ image per CPU architecture, or a frontend and a backend. Upload each with its
 own `component`; the release is ready only when every component passes.
 Project administrators can remove a component that is no longer built.
 
+**Two-person rule.** Clearing a critical, known-exploited or secret finding
+needs a project administrator, so the developer who found a problem cannot
+wave it through alone (on by default; a policy setting).
+
+**Sign-off.** When a release is ready, a project administrator signs it off.
+ShipGate keeps the evidence: every component's build and findings, each
+decision that cleared a finding, and the policy, with the SHA-256 of all of it
+and the head of the audit chain. If a build, finding or decision changes
+afterwards, the page and the agent show that the sign-off no longer applies.
+Auditors can download the evidence as JSON.
+
 **Expiry reminders.** Once a day ShipGate checks accepted risks. Seven days
 before one expires it comments on the finding's fix issue (when there is one)
 and writes to the audit log; when it expires, it says so the same way. Each
@@ -82,8 +93,13 @@ upload opens a fix issue for every new blocking finding (up to 5 per upload).
   working until someone presses **Replace token**.
 - **Only project administrators** (and Jira administrators) can change the
   policy or the token.
-- **Audit log** of every upload, decision (with its justification), fix issue,
-  policy change and token change: who, when and what. The agent can read it.
+- **Tamper-evident audit log** of every upload, decision (with its
+  justification), fix issue, sign-off, policy change and token change: who,
+  when and what. Each entry holds the SHA-256 of the one before it, so an
+  edited or removed entry breaks the chain, and the page says whether the
+  chain is intact. The agent can read it.
+- **Two-person rule** for critical, known-exploited and secret findings, and
+  **signed-off release evidence** with a SHA-256 digest (see above).
 - Jira calls run **as the signed-in user**, so Jira's own permissions apply.
   Only the automation after an upload (comments, optional fix issues) runs as
   the app.
@@ -116,6 +132,9 @@ curl -fsS -X POST "$SHIPGATE_URL?project=SG&version=2.4&component=x86_64&build=$
 
 curl -fsS "$SHIPGATE_URL?project=SG&version=2.4&format=openvex" \
   -H "X-ShipGate-Token: $SHIPGATE_TOKEN" > shipgate.openvex.json
+
+curl -fsS "$SHIPGATE_URL?project=SG&version=2.4&format=evidence" \
+  -H "X-ShipGate-Token: $SHIPGATE_TOKEN" > shipgate.evidence.json   # after sign-off
 ```
 
 Scanners that write SARIF include Grype, Trivy, Semgrep, CodeQL, gitleaks and
@@ -140,7 +159,7 @@ in Rovo pick the **Release Gatekeeper** agent.
 ## Development
 
 ```bash
-npm test          # unit tests: SARIF import, the gate, components, OpenVEX, reminders
+npm test          # unit tests: SARIF import, the gate, components, OpenVEX, reminders, audit chain, evidence
 forge lint        # checks manifest.yml and the code
 forge logs -e development
 ```
@@ -151,6 +170,7 @@ forge logs -e development
 | `src/lib/sarif.js` | SARIF 2.1.0 → ShipGate findings (category, severity, fingerprint) |
 | `src/lib/policy.js` | The gate: policy, triage and expiry, components, open issues → verdict; build comparison |
 | `src/lib/vex.js` | OpenVEX export |
+| `src/lib/evidence.js` | Hashing: the audit chain and release evidence |
 | `src/lib/reminders.js` | Which accepted risks need a reminder |
 | `src/reminders.js` | The daily check (scheduled trigger) |
 | `src/dashboard.js` | Backend for the dashboard gadget |
@@ -165,6 +185,17 @@ forge logs -e development
 | `src/frontend/issue-panel.jsx` | The panel on issues (UI Kit) |
 | `src/frontend/dashboard.jsx` | The dashboard gadget (UI Kit) |
 | `test/` | Tests using real reports from qnx-sensor-gateway's CI |
+
+## Roadmap
+
+- **Fix deadlines by severity.** Record when each finding first appeared and
+  set deadlines in the policy (for example 7 days for critical, 30 for high);
+  overdue findings are flagged or block, and the page shows how long fixes take.
+- **Baseline mode.** Block only on findings introduced after a chosen release,
+  so teams with older code can switch ShipGate on without being blocked on
+  everything at once; older findings stay visible.
+- **Approval requests.** A developer asks for a risky finding to be cleared and
+  a project administrator approves or rejects it from the page or in Rovo.
 
 ## License
 

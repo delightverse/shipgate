@@ -57,7 +57,19 @@ function when(iso) {
 
 const EXPIRY_OPTIONS = [30, 60, 90, 180, 365].map((days) => ({ label: `${days} days`, value: days }));
 
-function TriageModal({ finding, version, maxRiskDays, onClose, onSaved }) {
+const ACCOUNT_ID = /^[0-9a-f]{24}$|^\d+:[0-9a-f-]{36}$/i;
+
+function Who({ id }) {
+  return ACCOUNT_ID.test(id ?? '') ? <User accountId={id} /> : <Text>{id || 'unknown'}</Text>;
+}
+
+/** Same rule as the backend (lib/policy.js needsAdmin): shown before saving, enforced on save. */
+function needsAdmin(finding, policy) {
+  return Boolean(policy?.adminForHighRisk) && (finding.severity === 'critical' || Boolean(finding.kev) || finding.category === 'secret');
+}
+
+function TriageModal({ finding, version, maxRiskDays, policy, admin, onClose, onSaved }) {
+  const locked = needsAdmin(finding, policy) && !admin;
   const [status, setStatus] = useState(finding.triage?.status && finding.triage.status !== 'tracked' ? finding.triage.status : 'not_affected');
   const expiryOptions = EXPIRY_OPTIONS.filter((option) => option.value <= maxRiskDays);
   const [expiry, setExpiry] = useState(expiryOptions[expiryOptions.length - 1] ?? { label: `${maxRiskDays} days`, value: maxRiskDays });
@@ -85,6 +97,14 @@ function TriageModal({ finding, version, maxRiskDays, onClose, onSaved }) {
       <ModalBody>
         <Stack space="space.200">
           <Text>{finding.message}</Text>
+          {locked && (
+            <SectionMessage appearance="warning" title="A project administrator must decide this one">
+              <Text>
+                This finding is {finding.category === 'secret' ? 'a secret' : finding.kev ? 'known to be exploited' : 'critical'}, so the policy needs a second person
+                (a project administrator) to clear it. You can still create a fix issue.
+              </Text>
+            </SectionMessage>
+          )}
           <Label labelFor="triage-status">Decision</Label>
           <RadioGroup
             id="triage-status"
@@ -116,7 +136,7 @@ function TriageModal({ finding, version, maxRiskDays, onClose, onSaved }) {
             </Button>
           )}
           <Button appearance="subtle" onClick={onClose}>Cancel</Button>
-          <Button appearance="primary" isDisabled={saving || justification.trim().length < 10} onClick={save}>
+          <Button appearance="primary" isDisabled={locked || saving || justification.trim().length < 10} onClick={save}>
             Save decision
           </Button>
         </ButtonGroup>
@@ -202,6 +222,97 @@ function FindingsTable({ findings, version, onTriage, onChanged, emptyText, show
   return <DynamicTable head={head} rows={rows} rowsPerPage={15} emptyView={emptyText} />;
 }
 
+function SignOffModal({ version, onClose, onSigned }) {
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  async function sign() {
+    setSaving(true);
+    setError('');
+    try {
+      await invoke('signOff', { version, note });
+      onSigned();
+    } catch (failure) {
+      setError(failure.message);
+      setSaving(false);
+    }
+  }
+  return (
+    <Modal onClose={onClose}>
+      <ModalHeader>
+        <ModalTitle>Sign off {version}</ModalTitle>
+      </ModalHeader>
+      <ModalBody>
+        <Stack space="space.200">
+          <Text>
+            ShipGate keeps a snapshot of the evidence: every component's build and findings, each decision that cleared a finding, and the
+            policy, with its SHA-256 and the head of the audit chain. If anything changes later, the sign-off shows as out of date.
+          </Text>
+          <Label labelFor="signoff-note">Note (optional, for example the change or ticket this release belongs to)</Label>
+          <TextArea id="signoff-note" value={note} onChange={(event) => setNote(event.target.value)} />
+          {error && <SectionMessage appearance="error"><Text>{error}</Text></SectionMessage>}
+        </Stack>
+      </ModalBody>
+      <ModalFooter>
+        <ButtonGroup>
+          <Button appearance="subtle" onClick={onClose}>Cancel</Button>
+          <Button appearance="primary" isDisabled={saving} onClick={sign}>Sign off</Button>
+        </ButtonGroup>
+      </ModalFooter>
+    </Modal>
+  );
+}
+
+function EvidenceModal({ version, onClose }) {
+  const [record, setRecord] = useState(null);
+  useEffect(() => { invoke('getEvidence', { version }).then(setRecord); }, [version]);
+  return (
+    <Modal onClose={onClose} width="x-large">
+      <ModalHeader>
+        <ModalTitle>Release evidence for {version}</ModalTitle>
+      </ModalHeader>
+      <ModalBody>
+        <Stack space="space.100">
+          <Text>What was known when {version} was signed off. CI can download it from the upload address with GET and format=evidence.</Text>
+          {record ? <CodeBlock text={JSON.stringify(record, null, 2)} language="json" /> : <Spinner label="Loading the evidence" />}
+        </Stack>
+      </ModalBody>
+      <ModalFooter>
+        <Button appearance="primary" onClick={onClose}>Close</Button>
+      </ModalFooter>
+    </Modal>
+  );
+}
+
+function SignoffBanner({ signoff, ready, admin, onSign, onEvidence }) {
+  if (!signoff) {
+    if (!ready) return null;
+    return (
+      <Inline space="space.100" alignBlock="center">
+        <Text>Not signed off yet.</Text>
+        {admin ? <Button appearance="primary" onClick={onSign}>Sign off release</Button> : <Text>A project administrator can sign it off.</Text>}
+      </Inline>
+    );
+  }
+  return (
+    <SectionMessage appearance={signoff.matches ? 'success' : 'warning'} title={signoff.matches ? 'Signed off' : 'Changed since sign-off'}>
+      <Stack space="space.100">
+        <Inline space="space.050" alignBlock="center">
+          <Text>Signed off on {when(signoff.at)} by</Text>
+          <Who id={signoff.by} />
+        </Inline>
+        {signoff.note && <Text>Note: {signoff.note}</Text>}
+        <Text>Evidence SHA-256: {signoff.digest.slice(0, 16)}…</Text>
+        {!signoff.matches && <Text>A build, finding or decision has changed since then, so this sign-off no longer applies.</Text>}
+        <Inline space="space.100">
+          <Button spacing="compact" onClick={onEvidence}>Evidence</Button>
+          {!signoff.matches && ready && admin && <Button spacing="compact" appearance="primary" onClick={onSign}>Sign off again</Button>}
+        </Inline>
+      </Stack>
+    </SectionMessage>
+  );
+}
+
 function VexModal({ version, onClose }) {
   const [vex, setVex] = useState(null);
   useEffect(() => { invoke('getVex', { version }).then(setVex); }, [version]);
@@ -263,6 +374,8 @@ function ReleaseView({ version, admin }) {
   const [triaging, setTriaging] = useState(null);
   const [showAll, setShowAll] = useState(false);
   const [showVex, setShowVex] = useState(false);
+  const [signing, setSigning] = useState(false);
+  const [showEvidence, setShowEvidence] = useState(false);
 
   async function load() {
     setLoading(true);
@@ -294,6 +407,8 @@ function ReleaseView({ version, admin }) {
           ))}
         </Stack>
       </SectionMessage>
+
+      <SignoffBanner signoff={release.signoff} ready={ready} admin={admin} onSign={() => setSigning(true)} onEvidence={() => setShowEvidence(true)} />
 
       <Inline space="space.200" alignBlock="center">
         <Button spacing="compact" appearance="subtle" isDisabled={loading} onClick={load}>{loading ? 'Refreshing…' : 'Refresh'}</Button>
@@ -337,11 +452,15 @@ function ReleaseView({ version, admin }) {
             finding={triaging}
             version={version}
             maxRiskDays={release.policy.maxRiskDays}
+            policy={release.policy}
+            admin={admin}
             onClose={() => setTriaging(null)}
             onSaved={() => { setTriaging(null); load(); }}
           />
         )}
         {showVex && <VexModal version={version} onClose={() => setShowVex(false)} />}
+        {signing && <SignOffModal version={version} onClose={() => setSigning(false)} onSigned={() => { setSigning(false); load(); }} />}
+        {showEvidence && <EvidenceModal version={version} onClose={() => setShowEvidence(false)} />}
       </ModalTransition>
     </Stack>
   );
@@ -371,12 +490,11 @@ function ReleasesTab({ overview }) {
 
 // ---------------------------------------------------------------- Audit log
 
-const ACCOUNT_ID = /^[0-9a-f]{24}$|^\d+:[0-9a-f-]{36}$/i;
-
 function AuditTab() {
-  const [events, setEvents] = useState(null);
-  useEffect(() => { invoke('getAudit').then(setEvents); }, []);
-  if (!events) return <Spinner label="Loading the audit log" />;
+  const [data, setData] = useState(null);
+  useEffect(() => { invoke('getAudit').then(setData); }, []);
+  if (!data) return <Spinner label="Loading the audit log" />;
+  const { events, integrity } = data;
   const head = {
     cells: [
       { key: 'when', content: 'When' },
@@ -389,14 +507,27 @@ function AuditTab() {
     key: `${event.at}-${index}`,
     cells: [
       { key: 'when', content: <Text>{when(event.at)}</Text> },
-      { key: 'who', content: ACCOUNT_ID.test(event.by) ? <User accountId={event.by} /> : <Text>{event.by}</Text> },
+      { key: 'who', content: <Who id={event.by} /> },
       { key: 'what', content: <Lozenge>{event.action}</Lozenge> },
       { key: 'detail', content: <Text>{event.detail}</Text> },
     ],
   }));
   return (
     <Stack space="space.200">
-      <Text>Every upload, triage decision, fix issue, policy change and token change in this project, newest first.</Text>
+      <Text>Every upload, triage decision, fix issue, sign-off, policy change and token change in this project, newest first.</Text>
+      {integrity.intact ? (
+        <Inline space="space.100" alignBlock="center">
+          <Lozenge appearance="success" isBold>chain intact</Lozenge>
+          <Text>
+            Each entry holds the SHA-256 of the one before it; {integrity.verified} entr{integrity.verified === 1 ? 'y' : 'ies'} verified
+            {integrity.unchained ? ` (${integrity.unchained} older entr${integrity.unchained === 1 ? 'y' : 'ies'} from before the chain started)` : ''}.
+          </Text>
+        </Inline>
+      ) : (
+        <SectionMessage appearance="error" title="The audit log has been changed">
+          <Text>The hash chain is broken at the entry of {when(integrity.brokenAt)}: an entry was edited or removed.</Text>
+        </SectionMessage>
+      )}
       <DynamicTable head={head} rows={rows} rowsPerPage={20} emptyView="Nothing has happened yet." />
     </Stack>
   );
@@ -481,6 +612,7 @@ function PolicyTab() {
         ['blockOnSecrets', 'Block on any secret (private key, token, password)'],
         ['blockOnKev', 'Block on any known exploited vulnerability'],
         ['blockOnOpenIssues', 'Block while Highest, Blocker or Critical issues in the release are open'],
+        ['adminForHighRisk', 'Only project administrators can clear critical, known-exploited or secret findings'],
         ['autoCreateIssues', 'Create a fix issue for each new blocking finding when CI uploads (up to 5 per upload)'],
       ].map(([key, label]) => (
         <Inline key={key} space="space.100" alignBlock="center">

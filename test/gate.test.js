@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseSarif, severityFromScore } from '../src/lib/sarif.js';
-import { evaluate, evaluateComponents, compareBuilds, DEFAULT_POLICY } from '../src/lib/policy.js';
+import { evaluate, evaluateComponents, compareBuilds, needsAdmin, DEFAULT_POLICY } from '../src/lib/policy.js';
+import { chainEntry, evidenceDigest, releaseEvidence, verifyChain } from '../src/lib/evidence.js';
 import { openVex } from '../src/lib/vex.js';
 import { dueReminders, expiringSoon } from '../src/lib/reminders.js';
 
@@ -136,4 +137,52 @@ test('reminders: once a week before an accepted risk expires, and once when it h
   triage['CVE-1:a'].remindedAt = now.toISOString();
   assert.equal(dueReminders(triage, now).length, 0, 'no repeated reminders');
   assert.deepEqual(expiringSoon(triage, now).map((risk) => risk.rule), ['CVE-3', 'CVE-4', 'CVE-1']);
+});
+
+test('two-person rule: critical, known-exploited and secret findings need an admin', () => {
+  assert.equal(needsAdmin({ severity: 'critical', category: 'vulnerability' }), true);
+  assert.equal(needsAdmin({ severity: 'high', category: 'vulnerability', kev: true }), true);
+  assert.equal(needsAdmin({ severity: 'medium', category: 'secret' }), true);
+  assert.equal(needsAdmin({ severity: 'high', category: 'hardening' }), false);
+  assert.equal(needsAdmin({ severity: 'critical', category: 'vulnerability' }, { ...DEFAULT_POLICY, adminForHighRisk: false }), false);
+});
+
+test('the audit log is a hash chain: any edit or removal is detected', () => {
+  let events = [];
+  for (const [index, action] of ['upload', 'triage', 'token replaced', 'upload'].entries()) {
+    events = [chainEntry(events[0]?.hash ?? null, { at: `2026-12-1${index}T00:00:00Z`, by: 'u', action, detail: `event ${index}` }), ...events];
+  }
+  const legacy = { at: '2026-12-01T00:00:00Z', by: 'u', action: 'upload', detail: 'before 0.6' };
+  assert.deepEqual(verifyChain([...events, legacy]), { intact: true, verified: 4, unchained: 1, head: events[0].hash, brokenAt: null });
+
+  const edited = structuredClone(events);
+  edited[2].detail = 'something else';
+  assert.equal(verifyChain(edited).intact, false);
+  assert.equal(verifyChain(edited).brokenAt, '2026-12-11T00:00:00Z');
+
+  const removed = [events[0], events[1], events[3]];
+  assert.equal(verifyChain(removed).intact, false, 'a removed entry breaks the link');
+});
+
+test('release evidence hashes the same until a build, finding or decision changes', () => {
+  const findings = v2.findings.map((finding) => ({ ...finding, component: 'default' }));
+  const status = (triage) => {
+    const gate = evaluate(v2.findings, triage);
+    const withTriage = (list) => list.map((finding) => ({ ...finding, component: 'default' }));
+    return {
+      projectKey: 'SG', version: '1.0.0', verdict: gate.verdict, counts: gate.counts, policy: DEFAULT_POLICY,
+      cleared: withTriage(gate.cleared), findings,
+      components: [{ name: 'default', build: 'ci-e8db7c9', commit: 'e8db7c9', tool: 'qsp', total: findings.length }],
+    };
+  };
+  const [first] = evaluate(v2.findings).blocking;
+  const decided = { [first.fingerprint]: { status: 'not_affected', justification: 'not used', by: 'u' } };
+  const a = evidenceDigest(releaseEvidence(status(decided)));
+  assert.equal(a, evidenceDigest(releaseEvidence(status(structuredClone(decided)))), 'stable');
+  assert.match(a, /^[0-9a-f]{64}$/);
+  const changed = { [first.fingerprint]: { ...decided[first.fingerprint], justification: 'changed' } };
+  assert.notEqual(a, evidenceDigest(releaseEvidence(status(changed))), 'a changed decision changes the digest');
+  const rebuilt = status(decided);
+  rebuilt.components[0].build = 'ci-new';
+  assert.notEqual(a, evidenceDigest(releaseEvidence(rebuilt)), 'a new build changes the digest');
 });

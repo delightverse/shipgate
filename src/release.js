@@ -2,12 +2,16 @@
 // web trigger: load a release with everything needed to judge it, and act on
 // its findings.
 
-import { evaluateComponents, compareBuilds, DEFAULT_POLICY } from './lib/policy.js';
+import { evaluateComponents, compareBuilds, needsAdmin, DEFAULT_POLICY } from './lib/policy.js';
+import { evidenceDigest, releaseEvidence, verifyChain } from './lib/evidence.js';
 import { openVex } from './lib/vex.js';
 import {
   DEFAULT_COMPONENT,
+  addSignoff,
   audit,
+  getAudit,
   getComponentBuild,
+  getSignoffs,
   getPolicy,
   getTriage,
   listReleases,
@@ -117,10 +121,17 @@ export function riskExpiry(days, policy = DEFAULT_POLICY, now = new Date()) {
 }
 
 /** Record a triage decision for every finding matching idOrRule. */
-export async function triageFinding(projectKey, version, idOrRule, status, justification, by, expiresInDays) {
+export async function triageFinding(projectKey, version, idOrRule, status, justification, by, expiresInDays, { isAdmin = false } = {}) {
   const matches = await findFinding(projectKey, version, idOrRule);
   if (matches.length === 0) throw new Error(`No finding "${idOrRule}" in ${projectKey} ${version}.`);
   const policy = await getPolicy(projectKey);
+  const risky = matches.find((finding) => needsAdmin(finding, policy));
+  if (risky && !isAdmin) {
+    const why = risky.category === 'secret' ? 'a secret' : risky.kev ? 'known to be exploited' : 'critical';
+    throw new Error(
+      `${risky.ruleId} is ${why}, so only a project administrator can clear it in ${projectKey}. Ask one to review it, or create a fix issue.`,
+    );
+  }
   const at = new Date().toISOString();
   const expiresAt = status === 'accepted_risk' ? riskExpiry(expiresInDays, policy) : null;
   for (const fingerprint of new Set(matches.map((finding) => finding.fingerprint))) {
@@ -176,4 +187,50 @@ export async function releaseVex(projectKey, version) {
   const status = await releaseStatus(projectKey, version, { withJira: false });
   if (!status) return null;
   return openVex(projectKey, version, status.findings);
+}
+
+// ------------------------------------------------------------------ sign-off
+
+/** The latest sign-off of a release, and whether the release still matches it. */
+export async function signoffState(projectKey, version, status) {
+  const [latest] = await getSignoffs(projectKey, version);
+  if (!latest) return null;
+  const current = status ?? (await releaseStatus(projectKey, version));
+  const matches = Boolean(current) && evidenceDigest(releaseEvidence(current)) === latest.digest;
+  return { by: latest.by, at: latest.at, note: latest.note, digest: latest.digest, auditHead: latest.auditHead, matches };
+}
+
+/**
+ * A release lead signs off a READY release: ShipGate keeps a snapshot of the
+ * evidence (builds, findings, decisions, policy) with its SHA-256 and the head
+ * of the audit chain, so anyone can later check what was known at release.
+ */
+export async function signOffRelease(projectKey, version, by, note) {
+  const status = await releaseStatus(projectKey, version);
+  if (!status) throw new Error(`No ShipGate upload for ${projectKey} ${version}.`);
+  if (status.verdict !== 'ready') throw new Error(`${version} is blocked; only a ready release can be signed off.`);
+  const evidence = releaseEvidence(status);
+  const digest = evidenceDigest(evidence);
+  const auditHead = verifyChain(await getAudit(projectKey)).head;
+  const signoff = { version, by, at: new Date().toISOString(), note: String(note ?? '').trim().slice(0, 500), digest, auditHead, evidence };
+  await addSignoff(projectKey, version, signoff);
+  await audit(projectKey, by, 'release signed off', `${version}: evidence sha256 ${digest}${signoff.note ? `. ${signoff.note}` : ''}`);
+  return signoff;
+}
+
+/** The full evidence record of the latest sign-off, for auditors (JSON). */
+export async function releaseEvidenceRecord(projectKey, version) {
+  const [latest] = await getSignoffs(projectKey, version);
+  if (!latest) return null;
+  const status = await releaseStatus(projectKey, version);
+  const currentDigest = status ? evidenceDigest(releaseEvidence(status)) : null;
+  return {
+    format: 'shipgate-release-evidence/1',
+    ...latest,
+    verification: {
+      algorithm: 'sha256 over canonical JSON (sorted keys) of "evidence"',
+      currentDigest,
+      matchesCurrentRelease: currentDigest === latest.digest,
+    },
+  };
 }

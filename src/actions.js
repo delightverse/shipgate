@@ -2,7 +2,9 @@
 // functions with the inputs it collected from the conversation, plus a
 // context describing where the user is (for example the issue they have open).
 
-import { releaseStatus, latestVersion, findFinding, triageFinding, trackFinding } from './release.js';
+import { releaseStatus, latestVersion, findFinding, triageFinding, trackFinding, signoffState } from './release.js';
+import { isProjectAdmin } from './jira.js';
+import { verifyChain } from './lib/evidence.js';
 import { getAudit, getPolicy } from './store.js';
 import { CLEARING_STATUSES, TRIAGE_LABELS } from './lib/policy.js';
 
@@ -66,6 +68,14 @@ export async function getReleaseReadiness(payload) {
       const name = status.components.length > 1 ? `${component.name}: ` : '';
       parts.push(`${name}compared with the previous build (${component.previousBuild}): ${component.diff.introduced} new, ${component.diff.fixed} fixed.`);
     }
+    const signoff = await signoffState(project, version, status);
+    if (signoff) {
+      parts.push(
+        `Signed off on ${signoff.at.slice(0, 10)} by ${signoff.by} (evidence sha256 ${signoff.digest.slice(0, 16)}…); ${signoff.matches ? 'the release still matches the signed-off evidence' : 'the release has CHANGED since it was signed off (new build, finding or decision), so the sign-off no longer applies'}.`,
+      );
+    } else if (status.verdict === 'ready') {
+      parts.push('Not signed off yet: a project administrator can sign it off on the ShipGate page.');
+    }
     parts.push(`Totals: ${status.total} findings (critical ${status.counts.critical}, high ${status.counts.high}, medium ${status.counts.medium}, low ${status.counts.low}); secrets ${status.counts.secrets}; known exploited ${status.counts.kev}.`);
     return parts.join('\n');
   } catch (error) {
@@ -108,7 +118,9 @@ export async function triage(payload) {
       return `Not recorded yet. Ask the user how long to accept this risk, in days (at most ${maxRiskDays} in ${project}; for example 30), then call this action again with expiresInDays.`;
     }
     const by = payload.context?.accountId ?? 'Rovo';
-    const { matches, expiresAt } = await triageFinding(project, version, payload.finding, status, justification, by, days);
+    const { matches, expiresAt } = await triageFinding(project, version, payload.finding, status, justification, by, days, {
+      isAdmin: await isProjectAdmin(project),
+    });
     const until = expiresAt ? ` The accepted risk expires on ${expiresAt.slice(0, 10)}; after that the finding blocks releases again.` : '';
     return `Recorded "${TRIAGE_LABELS[status]}" for ${matches[0].ruleId} in ${project}, with the justification: ${justification}. It applies to future builds too, and it is in the audit log.${until} Check the release again to see the new verdict.`;
   } catch (error) {
@@ -165,11 +177,16 @@ export async function getAuditLog(payload) {
     const project = projectFrom(payload);
     if (!project) return 'Which Jira project? Give its key, for example SG.';
     const query = String(payload.filter ?? '').trim().toLowerCase();
-    const events = (await getAudit(project)).filter((event) =>
+    const all = await getAudit(project);
+    const integrity = verifyChain(all);
+    const events = all.filter((event) =>
       !query || `${event.action} ${event.detail}`.toLowerCase().includes(query));
     if (!events.length) return `No audit events in ${project}${query ? ` matching "${query}"` : ''}.`;
     return [
-      `Audit log for ${project}${query ? ` matching "${query}"` : ''} (newest first; "by" is an Atlassian account ID, CI or ShipGate):`,
+      `Audit log for ${project}${query ? ` matching "${query}"` : ''} (newest first; "by" is an Atlassian account ID, CI or ShipGate).`,
+      integrity.intact
+        ? `Integrity: the hash chain is intact (${integrity.verified} entries verified).`
+        : `Integrity WARNING: the hash chain is broken at the entry of ${integrity.brokenAt}; the log may have been changed.`,
       ...events.slice(0, 25).map((event) => `- ${event.at.slice(0, 16).replace('T', ' ')} UTC, ${event.action} by ${event.by}: ${event.detail}`),
     ].join('\n');
   } catch (error) {

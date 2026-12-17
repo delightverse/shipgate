@@ -17,7 +17,7 @@ import { parseSarif } from './lib/sarif.js';
 import { compareBuilds, evaluate } from './lib/policy.js';
 import { DEFAULT_COMPONENT, acceptedTokens, audit, getPolicy, getTriage, saveBuild, setTriage } from './store.js';
 import { commentAsApp } from './jira.js';
-import { releaseStatus, releaseVex, trackFinding } from './release.js';
+import { releaseEvidenceRecord, releaseStatus, releaseVex, trackFinding } from './release.js';
 
 const AUTO_ISSUES_PER_UPLOAD = 5;
 
@@ -175,6 +175,11 @@ async function handleVex(request) {
   const version = String(first(query, 'version') ?? '').trim();
   if (!project || !version) return reply(400, { error: 'Give project and version.' });
   if (!(await authorised(request, project))) return reply(401, { error: 'Missing or wrong X-ShipGate-Token for this project.' });
+  if (String(first(query, 'format') ?? '').toLowerCase() === 'evidence') {
+    const record = await releaseEvidenceRecord(project, version);
+    if (!record) return reply(404, { error: `${project} ${version} has not been signed off.` });
+    return reply(200, record);
+  }
   const vex = await releaseVex(project, version);
   if (!vex) return reply(404, { error: `No upload for ${project} ${version}.` });
   return reply(200, vex);

@@ -199,6 +199,12 @@ forge logs -e development
 - **Approval requests.** A developer asks for a risky finding to be cleared and
   a project administrator approves or rejects it from the page or in Rovo.
 
+## Support, privacy and security
+
+- Support: [GitHub issues](https://github.com/delightverse/shipgate/issues)
+- [Privacy policy](PRIVACY.md) and [terms of service](TERMS.md)
+- Security problems: report privately, see [SECURITY.md](SECURITY.md)
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).

@@ -135,9 +135,17 @@ curl -fsS -X POST "$SHIPGATE_URL?project=SG&version=2.4&component=x86_64&build=$
 curl -fsS "$SHIPGATE_URL?project=SG&version=2.4&format=openvex" \
   -H "X-ShipGate-Token: $SHIPGATE_TOKEN" > shipgate.openvex.json
 
+curl -fsS "$SHIPGATE_URL?project=SG&version=2.4&format=status" \
+  -H "X-ShipGate-Token: $SHIPGATE_TOKEN" | jq -e .ready   # before deploying
+
 curl -fsS "$SHIPGATE_URL?project=SG&version=2.4&format=evidence" \
   -H "X-ShipGate-Token: $SHIPGATE_TOKEN" > shipgate.evidence.json   # after sign-off
 ```
+
+**Read-only status.** `GET …&format=status` returns the verdict, reasons,
+components and sign-off as JSON, so a deploy pipeline (Jenkins, Argo CD,
+GitHub Actions) or a Jira Automation rule ("Send web request") can check
+ShipGate before releasing. Reports larger than 5 MB are refused.
 
 Scanners that write SARIF include Grype, Trivy, Semgrep, CodeQL, gitleaks and
 [qnx-security-pipeline](https://github.com/delightverse/qnx-security-pipeline).

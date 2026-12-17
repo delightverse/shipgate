@@ -17,7 +17,7 @@ import { parseSarif } from './lib/sarif.js';
 import { compareBuilds, evaluate } from './lib/policy.js';
 import { DEFAULT_COMPONENT, acceptedTokens, audit, getPolicy, getTriage, saveBuild, setTriage } from './store.js';
 import { commentAsApp } from './jira.js';
-import { releaseEvidenceRecord, releaseStatus, releaseVex, trackFinding } from './release.js';
+import { releaseEvidenceRecord, releaseStatus, releaseVex, signoffState, trackFinding } from './release.js';
 
 const AUTO_ISSUES_PER_UPLOAD = 5;
 
@@ -105,7 +105,14 @@ async function automate(project, version, component, record, gate, policy) {
   return notes;
 }
 
+// Largest report ShipGate accepts (characters of JSON). Above this, ask CI to
+// split the report or filter it to security results.
+export const MAX_BODY = 5_000_000;
+
 async function handleUpload(request) {
+  if ((request.body ?? '').length > MAX_BODY) {
+    return reply(413, { error: `The report is larger than ${MAX_BODY / 1_000_000} MB. Upload one report per component, or filter it to security results.` });
+  }
   let payload;
   try {
     payload = JSON.parse(request.body ?? '');
@@ -175,7 +182,26 @@ async function handleVex(request) {
   const version = String(first(query, 'version') ?? '').trim();
   if (!project || !version) return reply(400, { error: 'Give project and version.' });
   if (!(await authorised(request, project))) return reply(401, { error: 'Missing or wrong X-ShipGate-Token for this project.' });
-  if (String(first(query, 'format') ?? '').toLowerCase() === 'evidence') {
+  const format = String(first(query, 'format') ?? '').toLowerCase();
+  if (format === 'status') {
+    // Read-only verdict for deploy pipelines and Jira Automation.
+    const status = await releaseStatus(project, version);
+    if (!status) return reply(404, { error: `No upload for ${project} ${version}.` });
+    const signoff = await signoffState(project, version, status);
+    return reply(200, {
+      project,
+      version,
+      verdict: status.verdict,
+      ready: status.verdict === 'ready',
+      reasons: status.reasons,
+      blocking: status.blocking.length,
+      components: status.components.map((component) => ({ name: component.name, verdict: component.verdict, build: component.build, commit: component.commit ?? null })),
+      counts: status.counts,
+      signedOff: signoff ? { at: signoff.at, by: signoff.by, digest: signoff.digest, stillMatches: signoff.matches } : null,
+      checkedAt: new Date().toISOString(),
+    });
+  }
+  if (format === 'evidence') {
     const record = await releaseEvidenceRecord(project, version);
     if (!record) return reply(404, { error: `${project} ${version} has not been signed off.` });
     return reply(200, record);
@@ -190,7 +216,7 @@ export async function handler(request) {
     const method = (request.method ?? 'POST').toUpperCase();
     if (method === 'POST') return await handleUpload(request);
     if (method === 'GET') return await handleVex(request);
-    return reply(405, { error: 'Use POST to upload or GET to download OpenVEX.' });
+    return reply(405, { error: 'Use POST to upload a report, or GET with format=status, openvex or evidence.' });
   } catch (error) {
     console.error('ShipGate web trigger failed', error);
     return reply(500, { error: 'ShipGate could not handle this request.' });
